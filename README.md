@@ -221,28 +221,6 @@ write the file by itself, and a chat answer never changes it.
 `rules/generic.py` is the part every language shares. A language that needs real
 logic (not a table) can add a small Python module; keep the generic checks first.
 
-## The tool's own interface language
-
-The page, its notifications and the server-side messages are translatable too.
-English is the key: `static/i18n/en.json` maps every string to itself. To translate
-the interface, copy that file to `static/i18n/<code>.json`, change the values (keep
-the `{name}` placeholders), and set `[ui] language = "<code>"` in `config.toml`. A
-missing key falls back to English, so a partial translation works. After changing
-any string in the code, run:
-
-```sh
-python3 tools/extract_ui_strings.py          # rebuild en.json from the code
-python3 tools/extract_ui_strings.py --check  # fail if the catalog drifted
-```
-
-The tool can translate this catalog with itself. Make a second config file (say
-`config-self.toml`) whose `[project]` points `repo` at the TranslAIt checkout, with
-`source = "static/i18n/en.json"` and `target = "static/i18n/es.json"`, give it its own
-`[paths] state` folder, and leave `[format] adapter = "auto"`, then run
-`python3 app.py --config config-self.toml`. Saved entries are written as a sparse
-`es.json` beside the English catalog; select it with `[ui] language = "es"` when it is
-ready.
-
 ## Another file format
 
 `formats/android_xml.py` and `formats/json_catalog.py` are adapters. The tool only
@@ -278,6 +256,14 @@ There is no telemetry and no request to a vendor's server. The only network call
 are to the endpoint you type in Settings, and only when you press Review, send a
 question, Refresh or Test connection, or open an entry while AI pre-fill is on. The API key, if any, stays in `state/settings.json`; it is not
 sent anywhere else and is not shown again after saving.
+
+## Contributing
+
+Issues are welcome: bug reports, feature suggestions, and translation problems.
+Please open an issue on GitHub.
+
+Pull requests are not accepted. If you have a code change in mind, describe it
+in an issue first.
 
 ## Troubleshooting
 
