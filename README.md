@@ -223,16 +223,15 @@ logic (not a table) can add a small Python module; keep the generic checks first
 
 ## Another file format
 
-`formats/android_xml.py` and `formats/json_catalog.py` are adapters. The tool only
-needs four operations: read the source entries, read the target entries, render the
-target in source order, and compare two texts. `[format] adapter = "auto"` picks one
-from the source file: `.xml` is Android resources, `.json` is a catalog of English
-text to translated text (TranslAIt's own `static/i18n/en.json` is one, and its
-translation beside it, e.g. `static/i18n/es.json`, holds only the translated keys in
-source order). Name a module in `config.toml` to force it. To add a format, copy an
-adapter's shape (PO, ARB, `.strings`, `.resx`, Qt `.ts` are the obvious next ones) and
-set `[format] adapter`. The rest of the tool does not change. The adapter owns "what
-text to pull out"; the language rules own "what good text is".
+Two adapters are built in: `formats/android_xml.py` and `formats/json_catalog.py`.
+`[format] adapter = "auto"` chooses by source extension: `.xml` for Android
+`strings.xml`, `.json` for a flat catalog of English text to translations (such as
+`static/i18n/en.json`; the target file holds only translated keys, in source order).
+Set `adapter` to a module name to force one.
+
+An adapter reads the source and target, renders the target in source order, and
+compares two texts. To add a format, copy an existing adapter and select it with
+`[format] adapter`. The adapter extracts the text; the language rules judge it.
 
 ## State and safety
 
