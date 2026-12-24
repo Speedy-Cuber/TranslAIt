@@ -14,18 +14,12 @@ time, and keeps a backup and an undo history outside the repository.
 
 ![Settings — Model](docs/screenshots/settings-model.jpg)
 
-## Why a web page
-
-The terminal's font size belongs to the terminal emulator, not to a TUI. A browser
-page can be zoomed and has its own A−/A+ controls. The page is plain HTML, CSS and
-JavaScript with no CDN, no fonts and no telemetry: the server binds to
-`127.0.0.1` and serves everything itself.
-
 ## Requirements
 
 - Python 3.11 or newer (the standard library only; no packages to install).
-- A PairFree checkout with `tools/translations.py`, so the tool can run the same
-  checker the repository uses.
+- A project folder containing the source text files to translate.
+- Optional: the project's own translation checker at `tools/translations.py`, if
+  it has one.
 - Optional: an AI server listening on an OpenAI-compatible `/v1` endpoint, such
   as LM Studio, Ollama, vLLM or llama.cpp.
 
@@ -78,7 +72,7 @@ used for reviews, chat and AI pre-fill, and the first one starts from the
 
 ```toml
 [project]
-repo = "/home/user/Projects/pairfree-es/PairFree"
+repo = "/path/to/your/project"
 source = "android/app/src/main/res/values/strings.xml"
 target = "android/app/src/main/res/values-es/strings.xml"
 source_language = "en"
@@ -91,21 +85,22 @@ exclude_prefixes = ["vendor_"]
 Android resources, `.json` is a catalog of English text to translated text (the
 shape TranslAIt's own `static/i18n/en.json` uses). Name a module to force one.
 
-PairFree's own text is the queue (3,331 entries in 0.32.0: include the generated
-`preset_name_*` names, leave out `translatable="false"` and `vendor_*`). To
-translate vendor wording too, set `include_vendor = true`.
+The queue is the source file's translatable entries: generated names such as
+`preset_name_*` are included, while entries marked `translatable="false"` and
+prefixes listed in `exclude_prefixes` (for example `vendor_*`) are left out. To
+translate those too, set `include_vendor = true`.
 
 ### The target file is sparse
 
 A translation file may hold only the entries that are translated. An entry left
-out shows in English at run time (`docs/TRANSLATING.md`). The tool relies on that:
+out shows in the source language at run time. The tool relies on that:
 
 - **Save** writes the entry.
 - **Keep English** removes the entry and records it in the sidecar, so it is not
   asked again and is not counted as translated.
 - **Skip** writes nothing and moves on.
 
-A sparse file is what `tools/translation_status.py` expects: it counts an entry as
+A sparse file is what language coverage checkers expect: they count an entry as
 translated by its presence, so a full copy of the English file would falsely
 report 100%.
 
@@ -176,17 +171,11 @@ Two layers run on every entry:
    address, punctuation, and safe spelling repairs. A repair is offered as a
    button; nothing is changed without a click.
 
-Saving also runs PairFree's own `tools/translations.py` on the entry, so the tool
-cannot write something the repository checker would reject. The whole file is
-checked after every write and the result is shown as a notification and in the
-entry. Run the
-repository's checker independently before a pull request:
-
-```sh
-cd /home/user/Projects/pairfree-es/PairFree
-python3 tools/translation_status.py
-python3 -m unittest tools/test_translations.py
-```
+If the project has its own translation checker at `tools/translations.py`, saving
+also runs it on the entry, so the tool cannot write something that checker would
+reject. The whole file is checked after every write and the result is shown as a
+notification and in the entry. Run the project's checker independently before a
+pull request.
 
 ## Rules for another language
 
@@ -290,7 +279,7 @@ sent anywhere else and is not shown again after saving.
 - **"The server listed no models."** Load or serve a model on your server, then
   press Refresh.
 - **The model answers slowly.** Raise the timeout in Settings (default 120 s).
-- **The repository checker reports problems.** They are shown as a notification and
+- **The project's translation checker reports problems.** They are shown as a notification and
   in the entry. Fix them in the target file (or use Reload after editing it by hand)
   before translating further.
 - **I want the old full file back.** `state/backup/` has the file from before the
