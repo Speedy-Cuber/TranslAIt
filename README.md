@@ -26,8 +26,6 @@ It prints the address (normally <http://127.0.0.1:8765/>) and opens it. Use
 `--no-browser` to stop it opening a window, `--port 9000` for another port, or
 `--config other.toml` for another project.
 
-![TranslAIt workspace](docs/screenshots/workspace.jpg)
-
 Settings has three tabs — **General**, **File** and **Model** — and nothing is
 applied until you press **Save settings** next to **Cancel**. You can change
 fields in different tabs and commit them together.
@@ -119,6 +117,8 @@ The first time the tool sees a full copy it offers a migration in **Settings**
 the file in source order. It also writes `state/migration-report.json`.
 
 ## The screen
+
+![TranslAIt workspace](docs/screenshots/workspace.jpg)
 
 - **Left half — Chat**: ask the model about the current entry at any time. Each
   question carries the source text, the current translation, the local checks, the
