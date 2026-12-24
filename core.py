@@ -1,0 +1,1603 @@
+"""The translation project: source and target files, state, history and checks.
+
+One Project instance owns the files.  HTTP handlers call its methods under a lock;
+nothing here talks to the network except `review_ai`, which is only called when the
+translator asks for a review.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+try:  # Python 3.11+
+    import tomllib as _toml  # noqa: F401
+except ImportError:  # pragma: no cover
+    _toml = None
+
+from formats import Entry, load as load_format, select as select_adapter
+from rules import Rules
+from rules import generic
+from review import openai_compatible
+
+import configedit
+import i18n
+
+TOOL_DIR = Path(__file__).resolve().parent
+VALID_QUANTITY = re.compile(r"^[a-z]+$")
+STOPWORDS = {
+    "the", "and", "for", "with", "your", "you", "this", "that", "these", "those", "from", "into",
+    "when", "what", "which", "while", "will", "have", "has", "are", "was", "were", "not", "but",
+    "its", "their", "them", "they", "can", "may", "use", "using", "one", "two", "all", "any",
+    "app", "pairfree", "settings", "device", "devices", "sound", "earbuds", "headphones",
+}
+
+
+class ApiError(Exception):
+    """A message the browser can show; no stack trace."""
+
+
+class ConflictError(ApiError):
+    pass
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _project_key(source_path: Path, target_path: Path) -> str:
+    """A short name for the file pair, used to keep each project's state apart."""
+    pair = f"{Path(source_path).resolve()}|{Path(target_path).resolve()}"
+    return hashlib.sha256(pair.encode("utf-8")).hexdigest()[:16]
+
+
+def _atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def _fold(text: str) -> str:
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if unicodedata.category(c) != "Mn")
+
+
+def _clip(text: str, limit: int = 260) -> str:
+    text = text.replace("\n", " ")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+class Project:
+    def __init__(self, config_path: Path | str = TOOL_DIR / "config.toml"):
+        self.config_path = Path(config_path).expanduser().resolve()
+        self.config = tomllib.loads(self.config_path.read_text(encoding="utf-8"))
+        i18n.load(str(self.config.get("ui", {}).get("language", "en")))
+        self.lock = threading.RLock()
+        self.state_dir = self._path(self.config.get("paths", {}).get("state", "state"))
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.state_dir / "state.json"
+        self.settings_path = self.state_dir / "settings.json"
+        self.history_path = self.state_dir / "history.jsonl"
+        self.projects_dir = self.state_dir / "projects"
+        self.backup_dir = self.state_dir / "backup"
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+
+        project = self.config.get("project", {})
+        self.repo = self._path(project.get("repo", "."))
+        self.source_path = self.repo / project.get("source", "android/app/src/main/res/values/strings.xml")
+        self.target_path = self.repo / project.get("target", "android/app/src/main/res/values-es/strings.xml")
+        self.source_language = project.get("source_language", "en")
+        self.target_language = project.get("target_language", "es")
+        self.include_vendor = bool(project.get("include_vendor", False))
+        self.exclude_prefixes = list(project.get("exclude_prefixes", ["vendor_"]))
+
+        format_name = self.config.get("format", {}).get("adapter", "auto")
+        self.adapter = load_format(select_adapter(format_name, self.source_path))
+        self.rules_path = self._path(self.config.get("rules", {}).get("file", f"rules/{self.target_language}.toml"))
+        self.rules = Rules(self.rules_path)
+
+        self.warnings: list[str] = []
+        self.file_problems: list[str] = []
+        self.pf = self._load_pairfree()
+        self.pf_english = self.pf.read(self.source_path) if self.pf else {}
+
+        self.source_entries = self.adapter.read_source(self.source_path)
+        self.source_by_name = {entry.name: entry for entry in self.source_entries}
+        self.queue = self._make_queue()
+        self.queue_names = {entry.name for entry in self.queue}
+        self.target: dict[str, Entry] = {}
+        self.header = self.config.get("project", {}).get("header") or self._default_header()
+        self.state = {
+            "version": 1,
+            "current": 0,
+            "status": {},
+            "cursor": 0,
+            "target_sha": "",
+            "updated": _now(),
+        }
+        self.state.update(_read_json(self.state_path, {}) or {})
+        self.state.setdefault("status", {})
+        self.history: list[dict] = self._load_history()
+        self.state.setdefault("project", "")
+        self._select_project_state()
+        self.settings = self._load_settings()
+        self.reload(initial=True)
+
+    # ------------------------------------------------------------------ paths
+
+    def _path(self, value: str | Path) -> Path:
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else (self.config_path.parent / path).resolve()
+
+    def _default_header(self) -> str:
+        if self.source_path.suffix.lower() != ".xml":
+            return ""
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<!--\n"
+            f"  {self.rules.language}: PairFree's text, translated. Only translated entries are here; an entry\n"
+            "  left out shows in English (docs/TRANSLATING.md). Keep the names and the placeholders. Edited with\n"
+            "  TranslAIt; the English file is the source of truth.\n"
+            "-->"
+        )
+
+    def _load_pairfree(self):
+        tools = self.repo / "tools"
+        if not (tools / "translations.py").exists():
+            if (self.repo / "android").is_dir():
+                self.warnings.append(i18n.t("PairFree's tools were not found at {path}; using the tool's own checks only.", path=tools))
+            return None
+        sys.path.insert(0, str(tools))
+        try:
+            import translations  # type: ignore
+
+            return translations
+        except Exception as error:  # pragma: no cover - a broken checkout
+            self.warnings.append(i18n.t("PairFree's checker could not be imported: {error}", error=error))
+            return None
+
+    # ------------------------------------------------------------------ queue
+
+    def _make_queue(self) -> list[Entry]:
+        queue = []
+        for entry in self.source_entries:
+            if not entry.translatable:
+                continue
+            if not self.include_vendor and any(entry.name.startswith(prefix) for prefix in self.exclude_prefixes):
+                continue
+            queue.append(entry)
+        return queue
+
+    def _status(self, name: str) -> str:
+        if name in self.target:
+            return "translated"
+        value = self.state.get("status", {}).get(name)
+        return value if value in ("kept", "skipped") else "pending"
+
+    def progress(self) -> dict:
+        counts = Counter(self._status(entry.name) for entry in self.queue)
+        total = len(self.queue)
+        done = counts.get("translated", 0) + counts.get("kept", 0) + counts.get("skipped", 0)
+        return {
+            "total": total,
+            "translated": counts.get("translated", 0),
+            "kept": counts.get("kept", 0),
+            "skipped": counts.get("skipped", 0),
+            "pending": counts.get("pending", 0),
+            "done": done,
+        }
+
+    def current_index(self) -> int:
+        if not self.queue:
+            return 0
+        return max(0, min(int(self.state.get("current", 0)), len(self.queue) - 1))
+
+    def _advance(self, start: int) -> int:
+        if not self.queue:
+            return 0
+        for step in range(1, len(self.queue) + 1):
+            index = (start + step) % len(self.queue)
+            if self._status(self.queue[index].name) == "pending":
+                return index
+        return start
+
+    def _index_of(self, name: str) -> int:
+        for index, entry in enumerate(self.queue):
+            if entry.name == name:
+                return index
+        raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+
+    # ------------------------------------------------------------------ state
+
+    def _load_history(self) -> list[dict]:
+        if not self.history_path.exists():
+            return []
+        lines = []
+        for raw in self.history_path.read_text(encoding="utf-8").splitlines():
+            if not raw.strip():
+                continue
+            try:
+                lines.append(json.loads(raw))
+            except json.JSONDecodeError:
+                continue
+        return lines
+
+    def _state_key(self) -> str:
+        """Which project the live sidecar belongs to: its source and target files."""
+        return _project_key(self.source_path, self.target_path)
+
+    def _snapshot_paths(self, key: str) -> tuple[Path, Path]:
+        folder = self.projects_dir / key
+        return folder / "state.json", folder / "history.jsonl"
+
+    def _fresh_state(self, key: str) -> dict:
+        return {
+            "version": 1,
+            "project": key,
+            "current": 0,
+            "status": {},
+            "cursor": 0,
+            "target_sha": "",
+            "updated": _now(),
+        }
+
+    def _write_snapshot(self) -> None:
+        """Store the live decisions and history under the project they describe."""
+        if not self.state.get("status") and not self.history:
+            return
+        key = str(self.state.get("project") or self.state_key)
+        state_path, history_path = self._snapshot_paths(key)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state["project"] = key
+        _atomic_write(state_path, json.dumps(self.state, ensure_ascii=False, indent=2) + "\n", 0o600)
+        text = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in self.history)
+        _atomic_write(history_path, text, 0o600)
+
+    def _restore_snapshot(self, key: str) -> bool:
+        state_path, history_path = self._snapshot_paths(key)
+        if not state_path.is_file():
+            return False
+        stored = _read_json(state_path, None)
+        if not isinstance(stored, dict):
+            return False
+        self.state = self._fresh_state(key)
+        self.state.update(stored)
+        self.state["project"] = key
+        self.history = []
+        if history_path.is_file():
+            for raw in history_path.read_text(encoding="utf-8").splitlines():
+                if not raw.strip():
+                    continue
+                try:
+                    self.history.append(json.loads(raw))
+                except json.JSONDecodeError:
+                    continue
+        return True
+
+    def _select_project_state(self) -> None:
+        """Keep one project's decisions when another project becomes active.
+
+        The live state files hold the active project. When they describe a
+        different source/target pair, that pair is snapshotted under
+        ``state/projects/<key>``, and the incoming project's snapshot (if any) is
+        restored. The target files themselves are never touched.
+        """
+        self.state_key = self._state_key()
+        current = str(self.state.get("project") or "")
+        if not current:
+            # First run with this state: adopt whatever is there.
+            self.state["project"] = self.state_key
+            return
+        if current == self.state_key:
+            return
+        self.state["project"] = current
+        self._write_snapshot()
+        if not self._restore_snapshot(self.state_key):
+            self.state = self._fresh_state(self.state_key)
+            self.history = []
+        self._save_state()
+        self._save_history()
+
+    def _save_state(self) -> None:
+        self.state["version"] = 1
+        self.state["updated"] = _now()
+        if self.target_path.exists():
+            self.state["target_sha"] = _sha256(self.target_path)
+        else:
+            self.state["target_sha"] = ""
+        _atomic_write(self.state_path, json.dumps(self.state, ensure_ascii=False, indent=2) + "\n", 0o600)
+
+    def _save_history(self) -> None:
+        text = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in self.history)
+        _atomic_write(self.history_path, text, 0o600)
+
+    def _load_settings(self) -> dict:
+        review = self.config.get("review", {})
+        defaults = {
+            "endpoint": review.get("endpoint", "http://localhost:1234/v1"),
+            "model": review.get("model", ""),
+            "temperature": float(review.get("temperature", 0.2)),
+            "timeout": float(review.get("timeout", 120)),
+            "rules_only": bool(review.get("rules_only", False)),
+            "ai_prefill": bool(review.get("ai_prefill", False)),
+            "api_key": review.get("api_key", ""),
+        }
+        stored = _read_json(self.settings_path, {})
+        if isinstance(stored, dict):
+            defaults.update({key: stored[key] for key in defaults if key in stored})
+        return defaults
+
+    def settings_public(self) -> dict:
+        key = str(self.settings.get("api_key", ""))
+        return {
+            "endpoint": self.settings.get("endpoint", ""),
+            "model": self.settings.get("model", ""),
+            "temperature": self.settings.get("temperature", 0.2),
+            "timeout": self.settings.get("timeout", 120),
+            "rules_only": bool(self.settings.get("rules_only", False)),
+            "ai_prefill": bool(self.settings.get("ai_prefill", False)),
+            "has_api_key": bool(key),
+            "api_key_hint": (key[:3] + "…" + key[-3:]) if len(key) > 8 else ("set" if key else ""),
+        }
+
+    def update_settings(self, payload: dict) -> dict:
+        with self.lock:
+            endpoint = payload.get("endpoint")
+            if endpoint is not None:
+                self.settings["endpoint"] = str(endpoint).strip()
+            model = payload.get("model")
+            if model is not None:
+                self.settings["model"] = str(model).strip()
+            if "temperature" in payload:
+                try:
+                    self.settings["temperature"] = max(0.0, min(2.0, float(payload["temperature"])))
+                except (TypeError, ValueError):
+                    raise ApiError(i18n.t("Temperature must be a number between 0 and 2."))
+            if "timeout" in payload:
+                try:
+                    self.settings["timeout"] = max(1.0, min(1200.0, float(payload["timeout"])))
+                except (TypeError, ValueError):
+                    raise ApiError(i18n.t("Timeout must be a number of seconds."))
+            if "rules_only" in payload:
+                self.settings["rules_only"] = bool(payload["rules_only"])
+            if "ai_prefill" in payload:
+                self.settings["ai_prefill"] = bool(payload["ai_prefill"])
+            if payload.get("clear_api_key"):
+                self.settings["api_key"] = ""
+            elif payload.get("api_key"):
+                self.settings["api_key"] = str(payload["api_key"])
+            _atomic_write(
+                self.settings_path,
+                json.dumps(self.settings, ensure_ascii=False, indent=2) + "\n",
+                0o600,
+            )
+            return self.settings_public()
+
+    # ------------------------------------------------------------------ loading
+
+    def _read_target(self) -> dict[str, Entry]:
+        if not self.target_path.exists():
+            return {}
+        entries = self.adapter.read_target(self.target_path)
+        return {entry.name: entry for entry in entries}
+
+    def _check_pairfree(self) -> list[str]:
+        if not self.pf:
+            return []
+        try:
+            target = self.pf.read(self.target_path) if self.target_path.exists() else {}
+            return list(self.pf.problems(self.pf_english, target))
+        except Exception as error:
+            return [i18n.t("The PairFree checker could not read the file: {error}", error=error)]
+
+    def reload(self, initial: bool = False) -> dict:
+        with self.lock:
+            self.rules = Rules(self.rules_path)
+            self.target = self._read_target()
+            self.file_problems = self._check_pairfree()
+            if not initial and self.target_path.exists():
+                self.state["target_sha"] = _sha256(self.target_path)
+            self.state["cursor"] = max(0, min(int(self.state.get("cursor", 0)), len(self.history)))
+            if self.queue:
+                current = self.current_index()
+                if not initial and self._status(self.queue[current].name) != "pending":
+                    current = self._advance(current)
+                self.state["current"] = current
+            self._save_state()
+            return self.bootstrap()
+
+    def _check_conflict(self) -> None:
+        expected = self.state.get("target_sha") or ""
+        if not expected or not self.target_path.exists():
+            return
+        actual = _sha256(self.target_path)
+        if actual != expected:
+            raise ConflictError(
+                i18n.t("The target file changed on disk since this page loaded. Press Reload to read it again before saving.")
+            )
+
+    # ------------------------------------------------------------------ rendering
+
+    def _forms_to_json(self, forms: dict) -> dict:
+        return {("" if quantity is None else quantity): text for quantity, text in forms.items()}
+
+    def _forms_from_json(self, kind: str, forms: dict) -> dict:
+        if kind == "string":
+            return {None: forms.get("", forms.get("null", ""))}
+        return {quantity: text for quantity, text in forms.items()}
+
+    def _render(self) -> str:
+        return self.adapter.render(list(self.target.values()), self.source_entries, self.header)
+
+    def _write_target(self) -> None:
+        text = self._render()
+        _atomic_write(self.target_path, text, 0o644)
+        self.state["target_sha"] = _sha256(self.target_path)
+
+    # ------------------------------------------------------------------ entries
+
+    def _display_forms(self, entry: Entry | None) -> dict:
+        if entry is None:
+            return {}
+        if entry.kind == "string":
+            text = entry.forms.get(None, entry.forms.get("", ""))
+            return {None: self.adapter.display(text)}
+        return {quantity: self.adapter.display(text) for quantity, text in entry.forms.items()}
+
+    def _form_list(self, source: Entry, target: Entry | None) -> list[dict]:
+        english = self._display_forms(source)
+        spanish = self._display_forms(target)
+        quantities = list(source.forms.keys())
+        for quantity in target.forms.keys() if target else []:
+            if quantity not in quantities:
+                quantities.append(quantity)
+        out = []
+        for quantity in quantities:
+            out.append(
+                {
+                    "quantity": "" if quantity is None else quantity,
+                    "english": english.get(quantity, ""),
+                    "spanish": spanish.get(quantity, ""),
+                    "extra": quantity not in source.forms,
+                    "placeholders": generic.placeholder_tokens(english.get(quantity, "")),
+                }
+            )
+        return out
+
+    def entry_payload(self, index: int | None = None) -> dict:
+        if not self.queue:
+            return {}
+        index = self.current_index() if index is None else index
+        index = max(0, min(index, len(self.queue) - 1))
+        source = self.queue[index]
+        target = self.target.get(source.name)
+        english = self._display_forms(source)
+        spanish = self._display_forms(target)
+        issues = self.rules.check(source.name, source.kind, english, spanish) if target else []
+        return {
+            "index": index,
+            "total": len(self.queue),
+            "name": source.name,
+            "kind": source.kind,
+            "comment": source.comment,
+            "section": source.section,
+            "status": self._status(source.name),
+            "forms": self._form_list(source, target),
+            "issues": issues,
+            "file_problems": self._problems_for(source.name),
+            "has_previous": index > 0,
+            "has_next": index < len(self.queue) - 1,
+        }
+
+    def _problems_for(self, name: str) -> list[str]:
+        out = []
+        for problem in self.file_problems:
+            if problem.startswith(f"{name}:") or problem.startswith(f"{name} ("):
+                out.append(problem)
+        return out
+
+    def _payload_after(self) -> dict:
+        return {
+            "entry": self.entry_payload(),
+            "progress": self.progress(),
+            "history": {"undo": int(self.state.get("cursor", 0)), "redo": len(self.history) - int(self.state.get("cursor", 0))},
+            "file_problems": self.file_problems,
+        }
+
+    # ------------------------------------------------------------------ checks
+
+    def _raw_forms(self, source: Entry, texts: dict) -> dict:
+        if source.kind == "string":
+            value = None
+            for key in ("", "_", "text", "string"):
+                if key in texts:
+                    value = texts[key]
+                    break
+            if value is None:
+                value = next(iter(texts.values()), "")
+            return {None: self.adapter.raw(str(value))}
+        quantities = {quantity for quantity in source.forms if quantity is not None}
+        out = {}
+        for key, value in texts.items():
+            if key in ("", "_"):
+                continue
+            quantity = str(key)
+            if quantity not in quantities and not VALID_QUANTITY.fullmatch(quantity):
+                raise ApiError(i18n.t("{quantity!r} is not a plural quantity name.", quantity=quantity))
+            out[quantity] = self.adapter.raw(str(value))
+        for quantity in quantities:
+            if quantity not in out:
+                raise ApiError(i18n.t('The "{quantity}" form is missing.', quantity=quantity))
+        return out
+
+    def _pairfree_entry_problems(self, name: str, candidate: Entry) -> list[str]:
+        if not self.pf or name not in self.pf_english:
+            return []
+        english = {name: self.pf_english[name]}
+        target = {name: self.pf.Entry(name, candidate.kind, dict(candidate.forms), True)}
+        return list(self.pf.problems(english, target))
+
+    def validate(self, name: str, texts: dict) -> dict:
+        source = self.source_by_name.get(name)
+        if source is None or name not in self.queue_names:
+            raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+        raw_forms = self._raw_forms(source, texts)
+        candidate = Entry(name=name, kind=source.kind, forms=raw_forms, translatable=True)
+        display = self._display_forms(candidate)
+        english = self._display_forms(source)
+        issues = self.rules.check(name, source.kind, english, display)
+        codes = {issue.get("code") for issue in issues}
+        for problem in self._pairfree_entry_problems(name, candidate):
+            if "placeholders" in codes and "placeholder" in problem.casefold():
+                continue
+            issues.append({"level": "error", "code": "pairfree", "message": problem})
+        errors = [issue for issue in issues if issue.get("level") == "error"]
+        return {
+            "ok": not errors,
+            "issues": issues,
+            "errors": errors,
+            "forms": self._forms_to_json(display),
+            "_raw_forms": raw_forms,
+        }
+
+    # ------------------------------------------------------------------ commits
+
+    def _snapshot(self, name: str) -> dict:
+        entry = self.target.get(name)
+        kind = entry.kind if entry else self.source_by_name[name].kind
+        return {
+            "present": entry is not None,
+            "kind": kind,
+            "texts": self._forms_to_json(entry.forms) if entry else {},
+            "status": self._status(name),
+        }
+
+    def _apply_snapshot(self, name: str, snapshot: dict) -> None:
+        if snapshot.get("present"):
+            forms = self._forms_from_json(snapshot.get("kind", "string"), snapshot.get("texts", {}))
+            self.target[name] = Entry(name=name, kind=snapshot.get("kind", "string"), forms=forms, translatable=True)
+        else:
+            self.target.pop(name, None)
+        status = snapshot.get("status")
+        if status in ("kept", "skipped"):
+            self.state.setdefault("status", {})[name] = status
+        else:
+            self.state.get("status", {}).pop(name, None)
+
+    def _commit(self, kind: str, name: str, before: dict, after: dict, index_before: int, index_after: int) -> None:
+        cursor = int(self.state.get("cursor", 0))
+        if cursor < len(self.history):
+            self.history = self.history[:cursor]
+        self.history.append(
+            {
+                "ts": _now(),
+                "kind": kind,
+                "name": name,
+                "before": before,
+                "after": after,
+                "index_before": index_before,
+                "index_after": index_after,
+            }
+        )
+        if len(self.history) > 2000:
+            drop = len(self.history) - 2000
+            self.history = self.history[drop:]
+            cursor = max(0, cursor - drop)
+        self.state["cursor"] = cursor + 1
+        self._save_history()
+
+    def save(self, name: str, texts: dict, *, stay: bool = False) -> dict:
+        with self.lock:
+            self._check_conflict()
+            source = self.source_by_name.get(name)
+            if source is None or name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            checked = self.validate(name, texts)
+            if not checked["ok"]:
+                return {
+                    "ok": False,
+                    "error": i18n.t("Fix the errors before saving."),
+                    "issues": checked["issues"],
+                    "entry": self.entry_payload(),
+                    "progress": self.progress(),
+                }
+            before = self._snapshot(name)
+            index_before = self.current_index()
+            self.target[name] = Entry(name=name, kind=source.kind, forms=checked["_raw_forms"], translatable=True)
+            self.state.setdefault("status", {}).pop(name, None)
+            try:
+                self._write_target()
+            except Exception as error:
+                self._apply_snapshot(name, before)
+                raise ApiError(i18n.t("Could not write the target file: {error}", error=error)) from error
+            self.file_problems = self._check_pairfree()
+            index_after = index_before if stay else self._advance(index_before)
+            self.state["current"] = index_after
+            after = self._snapshot(name)
+            self._commit("save", name, before, after, index_before, index_after)
+            self._save_state()
+            result = self._payload_after()
+            result.update({"ok": True, "saved": name, "stay": stay})
+            return result
+
+    def keep(self, name: str) -> dict:
+        with self.lock:
+            self._check_conflict()
+            if name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            before = self._snapshot(name)
+            index_before = self.current_index()
+            self.target.pop(name, None)
+            self.state.setdefault("status", {})[name] = "kept"
+            try:
+                self._write_target()
+            except Exception as error:
+                self._apply_snapshot(name, before)
+                raise ApiError(i18n.t("Could not write the target file: {error}", error=error)) from error
+            self.file_problems = self._check_pairfree()
+            index_after = self._advance(index_before)
+            self.state["current"] = index_after
+            after = self._snapshot(name)
+            self._commit("keep", name, before, after, index_before, index_after)
+            self._save_state()
+            result = self._payload_after()
+            result.update({"ok": True, "kept": name})
+            return result
+
+    def skip(self, name: str) -> dict:
+        with self.lock:
+            if name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            before = self._snapshot(name)
+            index_before = self.current_index()
+            self.state.setdefault("status", {})[name] = "skipped"
+            index_after = self._advance(index_before)
+            self.state["current"] = index_after
+            after = self._snapshot(name)
+            self._commit("skip", name, before, after, index_before, index_after)
+            self._save_state()
+            result = self._payload_after()
+            result.update({"ok": True, "skipped": name})
+            return result
+
+    def _navigate_history(self, direction: int) -> dict:
+        with self.lock:
+            cursor = int(self.state.get("cursor", 0))
+            if direction < 0:
+                if cursor <= 0:
+                    return {"ok": False, "error": i18n.t("Nothing to undo.")}
+                operation = self.history[cursor - 1]
+                snapshot, index = operation["before"], operation.get("index_before", self.current_index())
+                cursor -= 1
+            else:
+                if cursor >= len(self.history):
+                    return {"ok": False, "error": i18n.t("Nothing to redo.")}
+                operation = self.history[cursor]
+                snapshot, index = operation["after"], operation.get("index_after", self.current_index())
+                cursor += 1
+            self._check_conflict()
+            before_snapshot = self._snapshot(operation["name"])
+            self._apply_snapshot(operation["name"], snapshot)
+            try:
+                self._write_target()
+            except Exception as error:
+                self._apply_snapshot(operation["name"], before_snapshot)
+                raise ApiError(i18n.t("Could not write the target file: {error}", error=error)) from error
+            self.file_problems = self._check_pairfree()
+            self.state["cursor"] = cursor
+            self.state["current"] = max(0, min(int(index), len(self.queue) - 1))
+            self._save_state()
+            result = self._payload_after()
+            result.update(
+                {
+                    "ok": True,
+                    "kind": "undo" if direction < 0 else "redo",
+                    "name": operation["name"],
+                    "action": operation.get("kind", ""),
+                }
+            )
+            return result
+
+    def undo(self) -> dict:
+        return self._navigate_history(-1)
+
+    def redo(self) -> dict:
+        return self._navigate_history(1)
+
+    def goto(self, index: int | None = None, name: str | None = None) -> dict:
+        with self.lock:
+            if name:
+                index = self._index_of(name)
+            if index is None:
+                raise ApiError(i18n.t("No entry was asked for."))
+            index = max(0, min(int(index), len(self.queue) - 1))
+            self.state["current"] = index
+            self._save_state()
+            return {"ok": True, "entry": self.entry_payload(index), "progress": self.progress()}
+
+    # ------------------------------------------------------------------ migration
+
+    def needs_migration(self) -> bool:
+        if not self.target:
+            return False
+        identical = 0
+        for name, entry in self.target.items():
+            source = self.source_by_name.get(name)
+            if source is None or not source.translatable:
+                continue
+            if self._display_forms(entry) == self._display_forms(source):
+                identical += 1
+        return identical > 50
+
+    def migrate(self) -> dict:
+        """Turn a full copy of the English file into a sparse target file, with a backup."""
+        with self.lock:
+            if not self.target_path.exists():
+                raise ApiError(i18n.t("{path} does not exist; there is nothing to migrate.", path=self.target_path))
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            backup = self.backup_dir / f"{stamp}-{self.target_path.name}"
+            shutil.copy2(self.target_path, backup)
+            _atomic_write(backup.with_suffix(backup.suffix + ".sha256"), _sha256(self.target_path) + "  " + str(self.target_path) + "\n", 0o600)
+            if self.history_path.exists():
+                shutil.copy2(self.history_path, self.backup_dir / f"{stamp}-history.jsonl")
+
+            dropped = {"identical": 0, "untranslatable": 0, "vendor": 0, "unknown": 0, "kind": 0}
+            kept = []
+            new_target: dict[str, Entry] = {}
+            for name, entry in self.target.items():
+                source = self.source_by_name.get(name)
+                if source is None:
+                    dropped["unknown"] += 1
+                    continue
+                if not source.translatable:
+                    dropped["untranslatable"] += 1
+                    continue
+                if not self.include_vendor and any(name.startswith(prefix) for prefix in self.exclude_prefixes):
+                    dropped["vendor"] += 1
+                    continue
+                if entry.kind != source.kind:
+                    dropped["kind"] += 1
+                    continue
+                if self._display_forms(entry) == self._display_forms(source):
+                    dropped["identical"] += 1
+                    continue
+                kept.append(name)
+                new_target[name] = entry
+
+            self.target = new_target
+            self.state["status"] = {}
+            self.state["cursor"] = 0
+            self.history = []
+            self._write_target()
+            self.file_problems = self._check_pairfree()
+            self.state["current"] = 0
+            if self.queue:
+                self.state["current"] = self._advance(-1)
+            self._save_history()
+            self._save_state()
+            report = {
+                "ok": True,
+                "backup": str(backup),
+                "kept": kept,
+                "kept_count": len(kept),
+                "dropped": dropped,
+                "file_problems": self.file_problems,
+                "progress": self.progress(),
+                "entry": self.entry_payload(),
+            }
+            _atomic_write(
+                self.state_dir / "migration-report.json",
+                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                0o600,
+            )
+            return report
+
+    # ------------------------------------------------------------------ search
+
+    def search(self, query: str, scope: str = "all", limit: int = 80, status: str = "") -> list[dict]:
+        needle = _fold(query.strip())
+        status = (status or "").strip()
+        if not needle and not status:
+            return []
+        results = []
+        for index, source in enumerate(self.queue):
+            entry_status = self._status(source.name)
+            if status and entry_status != status:
+                continue
+            target = self.target.get(source.name)
+            english = self._display_forms(source)
+            spanish = self._display_forms(target)
+            english_text = " ".join(english.values())
+            spanish_text = " ".join(spanish.values())
+            name_fold = _fold(source.name)
+            english_fold = _fold(english_text)
+            spanish_fold = _fold(spanish_text)
+            score = 0
+            if needle:
+                if scope in ("all", "name"):
+                    if name_fold == needle:
+                        score = max(score, 1000)
+                    elif name_fold.startswith(needle):
+                        score = max(score, 900)
+                    elif needle in name_fold:
+                        score = max(score, 800)
+                if scope in ("all", "english"):
+                    if english_fold == needle:
+                        score = max(score, 700)
+                    elif english_fold.startswith(needle):
+                        score = max(score, 600)
+                    elif needle in english_fold:
+                        score = max(score, 500)
+                if scope in ("all", "spanish"):
+                    if spanish_fold == needle:
+                        score = max(score, 400)
+                    elif spanish_fold.startswith(needle):
+                        score = max(score, 300)
+                    elif needle in spanish_fold:
+                        score = max(score, 200)
+                if not score:
+                    continue
+            results.append(
+                {
+                    "name": source.name,
+                    "kind": source.kind,
+                    "index": index,
+                    "status": self._status(source.name),
+                    "english": _clip(english_text),
+                    "spanish": _clip(spanish_text),
+                    "score": score,
+                }
+            )
+        results.sort(key=lambda item: (-item["score"], item["index"]))
+        return results[: max(1, min(int(limit), 200))]
+
+    def glossary_matches(self, query: str) -> list[dict]:
+        needle = _fold(query.strip())
+        terms = self.rules.public()["glossary"]
+        if not needle:
+            return terms
+        return [
+            term
+            for term in terms
+            if needle in _fold(term["english"]) or needle in _fold(term["spanish"]) or needle in _fold(term.get("note", ""))
+        ]
+
+    def upsert_glossary(self, payload: dict) -> dict:
+        """Write one translator-approved glossary term into the active rules file.
+
+        The model proposes; nothing is written until this is called from the UI.
+        An existing term with the same English text keeps its trigger and has its
+        Spanish, forms and note replaced; a new one gets a word-boundary trigger
+        derived from its English text. The rules file is backed up first.
+        """
+        with self.lock:
+            english = " ".join(str(payload.get("english", "")).split())
+            spanish = " ".join(str(payload.get("spanish", "")).split())
+            if not english or not spanish:
+                raise ApiError(i18n.t("A glossary term needs an English word and a Spanish word."))
+            if len(english) > 120 or len(spanish) > 160:
+                raise ApiError(i18n.t("The glossary term is too long."))
+            forms = payload.get("forms")
+            forms = [" ".join(str(form).split()) for form in forms if str(form).strip()] if isinstance(forms, list) else []
+            forms = [form for form in forms if form][:8]
+            note = " ".join(str(payload.get("note", "")).split())[:300]
+            trigger = f"\\b{re.escape(english)}\\b"
+            term = {"english": english, "spanish": spanish, "forms": forms or [spanish], "note": note, "trigger": trigger}
+            text = self.rules_path.read_text(encoding="utf-8")
+            try:
+                new_text, replaced = configedit.upsert_glossary_term(text, term)
+            except ValueError as error:
+                raise ApiError(i18n.t("The glossary could not be changed: {error}", error=error)) from error
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.rules_path, self.backup_dir / f"{stamp}-{self.rules_path.name}")
+            _atomic_write(self.rules_path, new_text, 0o644)
+            self.rules = Rules(self.rules_path)
+            return {
+                "ok": True,
+                "replaced": replaced,
+                "term": term,
+                "rules": self.rules.public(),
+                "file": str(self.rules_path),
+            }
+
+    # ------------------------------------------------------------------ review
+
+    def _similar(self, source: Entry, limit: int = 4) -> list[dict]:
+        words = {word for word in re.findall(r"[\wÀ-ÿ]+", self._display_forms(source).get(None, "").casefold()) if len(word) > 3 and word not in STOPWORDS}
+        if not words:
+            words = {word for word in re.findall(r"[\wÀ-ÿ]+", " ".join(self._display_forms(source).values()).casefold()) if len(word) > 3 and word not in STOPWORDS}
+        scored = []
+        for index, candidate in enumerate(self.queue):
+            if candidate.name == source.name or candidate.name not in self.target:
+                continue
+            text = " ".join(self._display_forms(candidate).values()).casefold()
+            other = {word for word in re.findall(r"[\wÀ-ÿ]+", text) if len(word) > 3 and word not in STOPWORDS}
+            score = len(words & other)
+            if score:
+                scored.append((score, index, candidate))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        out = []
+        for score, index, candidate in scored[:limit]:
+            english = self._display_forms(candidate)
+            spanish = self._display_forms(self.target[candidate.name])
+            key = None if candidate.kind == "string" else ("other" if "other" in english else next(iter(english)))
+            out.append(
+                {
+                    "name": candidate.name,
+                    "english": _clip(english.get(key, ""), 220),
+                    "spanish": _clip(spanish.get(key, ""), 220),
+                }
+            )
+        return out
+
+    def _ai_messages(self, source: Entry, spanish: dict, issues: list[dict]) -> list[dict]:
+        english = self._display_forms(source)
+        quantities = {("" if quantity is None else quantity): text for quantity, text in spanish.items()}
+        english_json = json.dumps({("" if quantity is None else quantity): text for quantity, text in english.items()}, ensure_ascii=False)
+        current_json = json.dumps(quantities, ensure_ascii=False)
+        examples = self._similar(source)
+        example_text = "\n".join(f"- {item['name']}: {item['english']} -> {item['spanish']}" for item in examples) or "(none found)"
+        issue_text = "\n".join(f"- {issue['level']}: {issue['message']}" for issue in issues) or "(none)"
+        system = (
+            f"You are a meticulous {self.rules.language} translator and reviewer for PairFree, an open-source app that controls "
+            "earbuds, headphones and speakers. Review exactly one entry at a time. Follow the project's rules and "
+            "glossary exactly. Keep every placeholder (%1$s, %2$d, %%, and so on) with its number and letter, and "
+            "keep the meaning, tone and brevity of the English. A translation that is already good should be left "
+            "alone. Do not invent device behaviour. Write the notes in English. Answer with JSON only, no prose and no code fence, in this shape:\n"
+            '{"verdict":"ok"|"revise","suggestions":{"<form>":"<translation>"},"notes":["<short reason>"]}\n'
+            'For a singular entry use the key "" in suggestions. For a plural entry use the quantity keys exactly as '
+            "shown (one, other, ...). Put only the changed forms in suggestions; leave a form out when it is fine.\n"
+            'You may also propose glossary corrections: {"glossary_suggestions":[{"english":"<term>",'
+            '"spanish":"<better word>","forms":["<word>","<plural>"],"note":"<why>"}]}. Do this only when the '
+            "project glossary's word is clearly wrong for this translator's platform (for example, the word the "
+            "phone's own Spanish UI uses) or contradicts how the entry must read. At most three; omit the key or "
+            "use [] when nothing is wrong. The translator approves them; they are never applied by themselves.\n\n"
+            + self.rules.prompt()
+        )
+        user = (
+            f"Entry: {source.name}\nKind: {source.kind}\n"
+            f"English: {english_json}\nCurrent translation: {current_json}\n"
+            f"Context: {source.comment or source.section or '(none)'}\n"
+            f"Local checks:\n{issue_text}\n"
+            f"Similar entries already accepted in this project:\n{example_text}\n"
+            "Return the JSON object now."
+        )
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _translate_messages(self, source: Entry) -> list[dict]:
+        english = self._display_forms(source)
+        english_json = json.dumps({("" if quantity is None else quantity): text for quantity, text in english.items()}, ensure_ascii=False)
+        examples = self._similar(source)
+        example_text = "\n".join(f"- {item['name']}: {item['english']} -> {item['spanish']}" for item in examples) or "(none found)"
+        system = (
+            f"You are a meticulous {self.rules.language} translator for PairFree, an open-source app that controls "
+            "earbuds, headphones and speakers. Translate exactly one entry from English into neutral "
+            "Spanish with the tú register. Follow the project's rules and glossary exactly. Keep every "
+            "placeholder (%1$s, %2$d, %%, and so on) with its number and letter, keep the meaning, tone "
+            "and brevity of the English, and do not invent device behaviour. Answer with JSON only, no "
+            'prose and no code fence, in this shape:\n{"translations":{"<form>":"<translation>"}}\n'
+            'For a singular entry use the key "" in translations. For a plural entry use the quantity keys '
+            "exactly as shown (one, other, ...).\n\n" + self.rules.prompt()
+        )
+        user = (
+            f"Entry: {source.name}\nKind: {source.kind}\n"
+            f"English: {english_json}\n"
+            f"Context: {source.comment or source.section or '(none)'}\n"
+            f"Similar entries already accepted in this project:\n{example_text}\n"
+            "Return the JSON object now."
+        )
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _chat_target(self) -> tuple[str, str, str]:
+        endpoint = str(self.settings.get("endpoint", "")).strip()
+        if not endpoint:
+            raise ApiError(i18n.t("No endpoint is set. Open Settings and enter the server's address."))
+        api_key = str(self.settings.get("api_key", ""))
+        model = str(self.settings.get("model", "")).strip()
+        if not model:
+            try:
+                models = openai_compatible.list_models(endpoint, api_key, timeout=15)
+            except openai_compatible.ReviewError as error:
+                raise ApiError(str(error)) from error
+            if not models:
+                raise ApiError(i18n.t("The server listed no models. Load a model in LM Studio, then pick it in Settings."))
+            model = models[0]
+            self.settings["model"] = model
+            _atomic_write(self.settings_path, json.dumps(self.settings, ensure_ascii=False, indent=2) + "\n", 0o600)
+        return endpoint, model, api_key
+
+    def review_ai(self, name: str, texts: dict | None = None) -> dict:
+        with self.lock:
+            source = self.source_by_name.get(name)
+            if source is None or name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            if texts:
+                checked = self.validate(name, texts)
+                spanish = checked["forms"]
+                issues = checked["issues"]
+            else:
+                spanish = self._display_forms(self.target.get(name))
+                issues = self.rules.check(name, source.kind, self._display_forms(source), spanish)
+            if self.settings.get("rules_only"):
+                raise ApiError(i18n.t("Rules-only mode is on. Turn it off in Settings to ask a model."))
+            endpoint, model, api_key = self._chat_target()
+            messages = self._ai_messages(source, spanish, issues)
+            try:
+                answer = openai_compatible.chat(
+                    endpoint,
+                    model,
+                    messages,
+                    api_key=api_key,
+                    temperature=float(self.settings.get("temperature", 0.2)),
+                    timeout=float(self.settings.get("timeout", 120)),
+                )
+            except openai_compatible.ReviewError as error:
+                raise ApiError(str(error)) from error
+            parsed = openai_compatible.parse_review(answer)
+            suggestions = parsed.get("suggestions")
+            if not isinstance(suggestions, dict):
+                suggestions = {}
+            clean = {str(key): str(value) for key, value in suggestions.items() if isinstance(value, str) and value.strip()}
+            notes = parsed.get("notes")
+            if isinstance(notes, str):
+                notes = [notes]
+            if not isinstance(notes, list):
+                notes = []
+            return {
+                "ok": True,
+                "model": model,
+                "verdict": str(parsed.get("verdict", "unclear")),
+                "suggestions": clean,
+                "glossary_suggestions": parsed.get("glossary_suggestions") or [],
+                "notes": [str(note) for note in notes],
+                "raw": answer,
+                "issues": issues,
+            }
+
+    def translate_entry(self, name: str) -> dict:
+        """Draft a Spanish translation for one entry. Nothing is saved or changed."""
+        with self.lock:
+            source = self.source_by_name.get(name)
+            if source is None or name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            if self.settings.get("rules_only"):
+                raise ApiError(i18n.t("Rules-only mode is on. Turn it off in Settings to ask a model."))
+            endpoint, model, api_key = self._chat_target()
+            messages = self._translate_messages(source)
+            try:
+                answer = openai_compatible.chat(
+                    endpoint,
+                    model,
+                    messages,
+                    api_key=api_key,
+                    temperature=float(self.settings.get("temperature", 0.2)),
+                    timeout=float(self.settings.get("timeout", 120)),
+                )
+            except openai_compatible.ReviewError as error:
+                raise ApiError(str(error)) from error
+            parsed = openai_compatible.parse_review(answer)
+            drafts = {str(key): str(value).strip() for key, value in (parsed.get("suggestions") or {}).items() if isinstance(value, str) and value.strip()}
+            return {"ok": True, "model": model, "forms": drafts}
+
+    def ask(self, name: str, question: str, texts: dict | None = None, history: list | None = None) -> dict:
+        """Answer the translator's question about one entry, using the same model."""
+        with self.lock:
+            source = self.source_by_name.get(name)
+            if source is None or name not in self.queue_names:
+                raise ApiError(i18n.t("{name} is not an entry this project translates.", name=name))
+            question = str(question or "").strip()
+            if not question:
+                raise ApiError(i18n.t("No question was typed."))
+            if self.settings.get("rules_only"):
+                raise ApiError(i18n.t("Rules-only mode is on. Turn it off in Settings to ask the model."))
+            if texts:
+                checked = self.validate(name, texts)
+                spanish = checked["forms"]
+                issues = checked["issues"]
+            else:
+                spanish = self._display_forms(self.target.get(name))
+                issues = self.rules.check(name, source.kind, self._display_forms(source), spanish)
+            endpoint, model, api_key = self._chat_target()
+            english_json = json.dumps(self._forms_to_json(self._display_forms(source)), ensure_ascii=False)
+            current_json = json.dumps(self._forms_to_json(spanish), ensure_ascii=False)
+            issue_text = "\n".join(f"- {issue['level']}: {issue['message']}" for issue in issues) or "(none)"
+            examples = self._similar(source)
+            example_text = "\n".join(f"- {item['name']}: {item['english']} -> {item['spanish']}" for item in examples) or "(none found)"
+            system = (
+                f"You are a meticulous {self.rules.language} translator helping translate PairFree, an open-source app that "
+                "controls earbuds, headphones and speakers. The translator is working on one entry at a time "
+                f"in {self.rules.language} with the {self.rules.register} register. Answer their question about the current entry in "
+                "English, quoting Spanish forms where that helps. Be short, concrete and practical. Follow "
+                "the project's rules and glossary exactly. Do not invent device behaviour or vendor details. "
+                "Do not repeat the whole entry back unless it is needed.\n\n"
+                + self.rules.prompt()
+            )
+            user = (
+                f"Entry: {source.name}\nKind: {source.kind}\n"
+                f"English: {english_json}\nCurrent translation: {current_json}\n"
+                f"Context: {source.comment or source.section or '(none)'}\n"
+                f"Local checks:\n{issue_text}\n"
+                f"Similar entries already accepted in this project:\n{example_text}\n"
+                f"Question: {question}"
+            )
+            messages = [{"role": "system", "content": system}]
+            for turn in (history or [])[-6:]:
+                if not isinstance(turn, dict):
+                    continue
+                role = turn.get("role")
+                content = turn.get("content")
+                if role not in ("user", "assistant") or not isinstance(content, str):
+                    continue
+                content = content.strip()
+                if content:
+                    messages.append({"role": role, "content": content[:4000]})
+            messages.append({"role": "user", "content": user})
+            try:
+                answer = openai_compatible.chat(
+                    endpoint,
+                    model,
+                    messages,
+                    api_key=api_key,
+                    temperature=float(self.settings.get("temperature", 0.2)),
+                    timeout=float(self.settings.get("timeout", 120)),
+                )
+            except openai_compatible.ReviewError as error:
+                raise ApiError(str(error)) from error
+            answer = (answer or "").strip()
+            if not answer:
+                raise ApiError(i18n.t("The model answered with nothing."))
+            return {"ok": True, "model": model, "answer": answer}
+
+    def list_models(self, endpoint: str | None = None, api_key: str | None = None) -> list[str]:
+        endpoint = endpoint if endpoint is not None else str(self.settings.get("endpoint", ""))
+        key = api_key if api_key is not None else str(self.settings.get("api_key", ""))
+        try:
+            return openai_compatible.list_models(endpoint, key, timeout=15)
+        except openai_compatible.ReviewError as error:
+            raise ApiError(str(error)) from error
+
+    # ------------------------------------------------------------------ bootstrap
+
+    def bootstrap(self) -> dict:
+        with self.lock:
+            coverage = None
+            if self.pf:
+                try:
+                    target = self.pf.read(self.target_path) if self.target_path.exists() else {}
+                    own, own_total, vendor, vendor_total = self.pf.coverage(self.pf_english, target)
+                    coverage = {"own": own, "own_total": own_total, "vendor": vendor, "vendor_total": vendor_total}
+                except Exception:
+                    coverage = None
+            return {
+                "ok": True,
+                "project": {
+                    "repo": str(self.repo),
+                    "name": self.repo.name,
+                    "source": str(self.source_path),
+                    "target": str(self.target_path),
+                    "source_language": self.source_language,
+                    "target_language": self.target_language,
+                    "format": self.config.get("format", {}).get("adapter", "auto"),
+                    "rules": str(self.rules_path),
+                    "scope": "own" if not self.include_vendor else "all",
+                },
+                "rules": self.rules.public(),
+                "settings": self.settings_public(),
+                "progress": self.progress(),
+                "coverage": coverage,
+                "entry": self.entry_payload(),
+                "history": {"undo": int(self.state.get("cursor", 0)), "redo": len(self.history) - int(self.state.get("cursor", 0))},
+                "file_problems": self.file_problems,
+                "warnings": list(self.warnings),
+                "needs_migration": self.needs_migration(),
+                "settings_path": str(self.settings_path),
+                "font_size": int(self.config.get("ui", {}).get("font_size", 15)),
+                "ui": {"language": i18n.language(), "strings": i18n.catalog()},
+            }
+
+    def test_connection(self, payload: dict) -> dict:
+        endpoint = payload.get("endpoint", self.settings.get("endpoint", ""))
+        key = payload.get("api_key") or self.settings.get("api_key", "")
+        models = self.list_models(str(endpoint), str(key))
+        return {"ok": True, "models": models, "count": len(models)}
+
+    # ------------------------------------------------------------------ file helpers
+
+    def target_sha(self) -> str:
+        return _sha256(self.target_path) if self.target_path.exists() else ""
+
+    def file_summary(self) -> dict:
+        return {
+            "source_sha256": _sha256(self.source_path) if self.source_path.exists() else "",
+            "target_sha256": self.target_sha(),
+        }
+
+    # ------------------------------------------------------------------ configuration
+
+    def config_options(self) -> dict:
+        """What the settings tabs need to show: current values and the choices."""
+        project = self.config.get("project", {})
+        stored_target = str(project.get("target", "android/app/src/main/res/values-es/strings.xml"))
+        languages = configedit.available_target_languages()
+        if self.target_language not in languages:
+            languages.append(self.target_language)
+        rules_stem = Path(self.rules_path).stem
+        localizations = configedit.localization_options()
+        if not any(option["code"] == rules_stem for option in localizations):
+            localizations.append({
+                "language": self.target_language,
+                "code": rules_stem,
+                "label": configedit.rules_language(self.rules_path) if self.rules_path.exists() else rules_stem,
+                "file": str(self.config.get("rules", {}).get("file", f"rules/{rules_stem}.toml")),
+            })
+        return {
+            "ui_language": str(self.config.get("ui", {}).get("language", "en")),
+            "ui_languages": configedit.available_ui_languages(),
+            "target_language": self.target_language,
+            "target_languages": sorted(languages),
+            "localization": rules_stem,
+            "localizations": localizations,
+            "rules_file": str(self.config.get("rules", {}).get("file", f"rules/{self.target_language}.toml")),
+            "repo": str(project.get("repo", ".")),
+            "source": str(project.get("source", "android/app/src/main/res/values/strings.xml")),
+            "target": stored_target,
+        }
+
+
+DEFAULT_SOURCE = "android/app/src/main/res/values/strings.xml"
+DEFAULT_TARGET = "android/app/src/main/res/values-es/strings.xml"
+
+_SKIP_PARTS = {".git", ".gradle", ".idea", "build", "node_modules", "out", "target"}
+
+
+def _find_english_files(repo: Path, language: str = "en", limit: int = 50) -> list[str]:
+    """Relative paths of English source files under ``repo``.
+
+    Two shapes are recognised: an Android source set (``values/strings.xml``) and a
+    JSON catalog (``i18n/<language>.json``, as TranslAIt's own interface uses).
+    A ``values-<language>`` folder that already holds a translation is not a
+    candidate. Build and hidden folders are pruned before they are entered, so a
+    large checkout stays quick.
+    """
+    if not repo.is_dir():
+        return []
+    catalogue = f"{(language or 'en').strip() or 'en'}.json"
+    found: list[str] = []
+    for root, dirs, files in os.walk(repo):
+        depth = len(Path(root).relative_to(repo).parts)
+        if depth >= 10:
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            name for name in dirs
+            if name not in _SKIP_PARTS and not name.startswith(".")
+        )
+        folder = Path(root).name
+        if folder == "values" and "strings.xml" in files:
+            found.append(str(Path(root).relative_to(repo) / "strings.xml"))
+        elif folder == "i18n" and catalogue in files:
+            found.append(str(Path(root).relative_to(repo) / catalogue))
+        if len(found) >= limit:
+            break
+    return sorted(found)
+
+
+def _target_relative(source_relative: str, language: str) -> str:
+    """The translation path that matches an English source path, by convention."""
+    source = Path(source_relative)
+    if source.suffix.lower() == ".json":
+        return str(source.parent / f"{language}.json")
+    return str(source.parent.with_name(f"values-{language}") / source.name)
+
+
+def _prefer_known_source(candidates: list[str], source_raw: str) -> list[str]:
+    """Narrow several English files to the one the settings already name, if any.
+
+    A checkout can carry more than one source set (``src/main`` and ``src/dev``,
+    for example). A candidate that ends with the configured source path wins; then
+    a single ``src/main`` candidate wins. Anything else stays a choice for the user.
+    """
+    wanted = (source_raw or "").strip().replace("\\", "/")
+    while wanted.startswith("./"):
+        wanted = wanted[2:]
+    if wanted:
+        matching = [relative for relative in candidates if relative == wanted or relative.endswith("/" + wanted)]
+        if len(matching) == 1:
+            return matching
+    main = [relative for relative in candidates if "/src/main/" in "/" + relative]
+    if len(main) == 1:
+        return main
+    return candidates
+
+
+
+def locate_files(config_path: Path | str, repo_raw: str, ui_language: str, target_language: str, source_raw: str, target_raw: str, applied_target_language: str, localization: str = "") -> list[dict]:
+    """Resolve the files a staged configuration would use, with existence flags.
+
+    A dry run of apply_project_config for the settings dialog: it never raises
+    for missing files, so the user can see what Save will find before pressing it.
+    The target path follows the same values-<language>/ convention as saving does.
+    """
+    path = Path(config_path).expanduser().resolve()
+    config_dir = path.parent
+    try:
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ApiError(i18n.t("The configuration file could not be read: {error}", error=error)) from error
+
+    repo_raw = (repo_raw or "").strip() or "."
+    source_raw = (source_raw or "").strip()
+    target_language = (target_language or "").strip()
+    applied = (applied_target_language or "").strip()
+    effective_target = (target_raw or "").strip()
+    if applied and target_language and target_language != applied:
+        if f"values-{applied}/" in effective_target:
+            effective_target = effective_target.replace(f"values-{applied}/", f"values-{target_language}/")
+        elif Path(effective_target).name == f"{applied}.json":
+            effective_target = str(Path(effective_target).parent / f"{target_language}.json")
+
+    repo_dir = _resolve_from(config_dir, repo_raw)
+    source_path = _resolve_from(repo_dir, source_raw)
+    target_path = _resolve_from(repo_dir, effective_target)
+    source_language = str(parsed.get("project", {}).get("source_language", "en"))
+
+    discovered: list[str] = []
+    found_source = ""
+    found_target = ""
+    if not source_path.is_file() and repo_dir.is_dir() and (target_language or applied):
+        discovered = _find_english_files(repo_dir, source_language)
+        if len(discovered) > 1:
+            discovered = _prefer_known_source(discovered, source_raw)
+        language = target_language or applied
+        if len(discovered) == 1 and language:
+            found_source = discovered[0]
+            found_target = _target_relative(found_source, language)
+            source_path = repo_dir / found_source
+            target_path = repo_dir / found_target
+
+    rules_raw = str(parsed.get("rules", {}).get("file", f"rules/{applied}.toml"))
+    rules_path = Path(rules_raw)
+    if not rules_path.is_absolute():
+        rules_path = config_dir / rules_path
+    if applied and target_language and target_language != applied and rules_path.name == f"{applied}.toml":
+        rules_path = rules_path.parent / f"{target_language}.toml"
+    if (localization or "").strip():
+        rules_path = configedit.RULES_DIR / f"{localization.strip()}.toml"
+
+    catalog_path = configedit.I18N_DIR / f"{(ui_language or '').strip()}.json"
+
+    files = [
+        {"key": "repo", "path": str(repo_dir), "exists": repo_dir.is_dir()},
+        {"key": "source", "path": str(source_path), "exists": source_path.is_file()},
+        {"key": "target", "path": str(target_path), "exists": target_path.is_file()},
+        {"key": "rules", "path": str(rules_path), "exists": rules_path.is_file()},
+        {"key": "catalog", "path": str(catalog_path), "exists": catalog_path.is_file()},
+    ]
+    if found_source:
+        files[1]["relative"] = found_source
+        files[2]["relative"] = found_target
+        files[1]["note"] = i18n.t("Found in this folder automatically.")
+    elif not files[1]["exists"]:
+        files[1]["note"] = i18n.t("No English file (values/strings.xml or i18n/English.json) was found in this folder. Set the project location to the folder that holds the project.")
+        for relative in discovered[:20]:
+            files.append({"key": "candidate", "path": str(repo_dir / relative), "relative": relative, "exists": True})
+    if not files[2]["exists"]:
+        files[2]["note"] = i18n.t("It will be created when you save your first translation.")
+    return files
+
+
+def apply_project_config(config_path: Path | str, changes: dict, previous: "Project | None" = None) -> tuple["Project", bool]:
+    """Edit config.toml with [changes] and return (the new Project, history_archived).
+
+    Only the keys the settings tabs offer are accepted.  The file is edited line by
+    line so its comments survive.  When the set of entry names changes, the undo
+    history and the kept/skipped decisions no longer describe this file: they are
+    copied to state/backup and cleared before the new Project reads them.
+    """
+    path = Path(config_path).expanduser().resolve()
+    text = configedit.read_config(path)
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ApiError(i18n.t("The configuration file could not be read: {error}", error=error)) from error
+
+    project_section = parsed.get("project", {})
+    config_dir = path.parent
+    old_repo = _resolve_from(config_dir, str(project_section.get("repo", ".")))
+    stored_source = str(project_section.get("source", DEFAULT_SOURCE))
+    stored_target = str(project_section.get("target", DEFAULT_TARGET))
+
+    ui_language = changes.get("ui_language")
+    if ui_language is not None:
+        ui_language = str(ui_language).strip()
+        if ui_language not in configedit.available_ui_languages():
+            raise ApiError(i18n.t("There is no interface catalog for “{code}”.", code=ui_language))
+
+    target_language = changes.get("target_language")
+    new_target_stored = stored_target
+    old_code = str(project_section.get("target_language", ""))
+    new_code = old_code
+    if target_language is not None:
+        target_language = str(target_language).strip()
+        new_code = target_language
+    localization = changes.get("localization")
+    if localization is not None:
+        localization = str(localization).strip()
+    current_rules_raw = str(parsed.get("rules", {}).get("file", f"rules/{old_code}.toml"))
+    current_rules_path = Path(current_rules_raw)
+    if not current_rules_path.is_absolute():
+        current_rules_path = config_dir / current_rules_path
+    follows_convention = (
+        current_rules_path.name == f"{old_code}.toml"
+        or configedit.rules_base_language(current_rules_path) == old_code
+    )
+    if target_language is not None and target_language != old_code:
+        if target_language not in configedit.available_target_languages():
+            raise ApiError(i18n.t("There are no rules for “{code}”: expected rules/{code}.toml.", code=target_language))
+        if follows_convention:
+            candidate = current_rules_path.parent / f"{target_language}.toml"
+            if not candidate.exists():
+                raise ApiError(i18n.t("There are no rules for “{code}”: expected {path}.", code=target_language, path=candidate))
+        if "target" not in changes and old_code:
+            if f"values-{old_code}/" in stored_target:
+                new_target_stored = stored_target.replace(f"values-{old_code}/", f"values-{target_language}/")
+            elif Path(stored_target).name == f"{old_code}.json":
+                new_target_stored = str(Path(stored_target).parent / f"{target_language}.json")
+    if localization is not None:
+        options = configedit.localization_options()
+        if not any(option["code"] == localization and option["language"] == new_code for option in options):
+            raise ApiError(
+                i18n.t(
+                    "There is no localization “{code}” for the {language} target language.",
+                    code=localization,
+                    language=new_code,
+                )
+            )
+
+    repo_raw = str(changes.get("repo") if changes.get("repo") is not None else project_section.get("repo", ".")).strip()
+    source_raw = str(changes.get("source") if changes.get("source") is not None else stored_source).strip()
+    target_raw = str(changes.get("target") if changes.get("target") is not None else new_target_stored).strip()
+    for label, value in (("repo", repo_raw), ("source", source_raw), ("target", target_raw)):
+        if not value:
+            raise ApiError(i18n.t("The {label} path cannot be empty.", label=label))
+
+    repo_dir = _resolve_from(config_dir, repo_raw)
+    if not repo_dir.is_dir():
+        raise ApiError(i18n.t("The repository folder does not exist: {path}", path=repo_dir))
+    source_path = _resolve_from(repo_dir, source_raw)
+    target_path = _resolve_from(repo_dir, target_raw)
+
+    adapter = load_format(select_adapter(str(parsed.get("format", {}).get("adapter", "auto")), source_path))
+    if not source_path.is_file():
+        raise ApiError(i18n.t("The source file does not exist: {path}", path=source_path))
+    try:
+        new_names = {entry.name for entry in adapter.read_source(source_path)}
+    except Exception as error:
+        raise ApiError(i18n.t("The source file could not be read: {error}", error=error)) from error
+    if target_path.exists():
+        try:
+            adapter.read_target(target_path)
+        except Exception as error:
+            raise ApiError(i18n.t("The target file could not be read: {error}", error=error)) from error
+
+    recognized = {"ui_language", "target_language", "repo", "source", "target", "localization"}
+    if not (recognized & set(changes)):
+        raise ApiError(i18n.t("Nothing to change in the configuration."))
+
+    # ------------------------------------------------------------------ write config.toml
+    if ui_language is not None and ui_language != str(parsed.get("ui", {}).get("language", "en")):
+        text = configedit.set_toml_value(text, "ui", "language", ui_language)
+    if target_language is not None and target_language != old_code:
+        text = configedit.set_toml_value(text, "project", "target_language", target_language)
+    if localization is not None:
+        if Path(current_rules_raw).is_absolute():
+            value = str(configedit.RULES_DIR / f"{localization}.toml")
+        else:
+            value = f"rules/{localization}.toml"
+        text = configedit.set_toml_value(text, "rules", "file", value)
+    elif target_language is not None and target_language != old_code and follows_convention:
+        new_rules = current_rules_path.parent / f"{target_language}.toml"
+        value = str(new_rules) if Path(current_rules_raw).is_absolute() else f"rules/{target_language}.toml"
+        text = configedit.set_toml_value(text, "rules", "file", value)
+    if repo_raw != str(project_section.get("repo", ".")):
+        text = configedit.set_toml_value(text, "project", "repo", repo_raw)
+    if source_raw != stored_source:
+        text = configedit.set_toml_value(text, "project", "source", source_raw)
+    if target_raw != stored_target:
+        text = configedit.set_toml_value(text, "project", "target", target_raw)
+
+    # ------------------------------------------------------------------ decisions that no longer fit
+    paths_changed = repo_raw != str(project_section.get("repo", ".")) or source_raw != stored_source or target_raw != stored_target
+    archived = False
+    if previous is not None:
+        old_key = previous.state_key
+        new_key = _project_key(source_path, target_path)
+        names_differ = new_names != {entry.name for entry in previous.queue}
+        has_decisions = bool(previous.history) or bool(previous.state.get("status"))
+        if names_differ and not paths_changed and has_decisions:
+            # Same pair of files, but the source now holds other entries: the
+            # decisions cannot describe it any more. Keep a copy and start clean.
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            backup_dir = previous.backup_dir
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            if previous.history_path.exists():
+                shutil.copy2(previous.history_path, backup_dir / f"{stamp}-history.jsonl")
+            previous.state["status"] = {}
+            previous.state["cursor"] = 0
+            previous.state["current"] = 0
+            previous.state["target_sha"] = ""
+            _atomic_write(previous.state_path, json.dumps(previous.state, ensure_ascii=False, indent=2) + "\n", 0o600)
+            _atomic_write(previous.history_path, "", 0o600)
+            previous.history = []
+            snapshot_state, snapshot_history = previous._snapshot_paths(new_key)
+            snapshot_state.unlink(missing_ok=True)
+            snapshot_history.unlink(missing_ok=True)
+            archived = True
+        if paths_changed:
+            # The project that is being left keeps its own decisions; the new one
+            # restores its snapshot (or starts clean) when it loads.
+            previous.state["project"] = old_key
+            _atomic_write(previous.state_path, json.dumps(previous.state, ensure_ascii=False, indent=2) + "\n", 0o600)
+            _atomic_write(
+                previous.history_path,
+                "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in previous.history),
+                0o600,
+            )
+
+    configedit.write_config(path, text)
+    return Project(path), archived
+
+
+def _resolve_from(base: Path, value: str) -> Path:
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else (base / path).resolve()

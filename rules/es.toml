@@ -1,0 +1,492 @@
+# Spanish rules for TranslAIt.
+#
+# This file is data, not code. Copy it to rules/<locale>.toml, change the words,
+# and the tool picks it up from the target folder (values-es -> es) or from the
+# `rules` setting in config.toml. Leave the [[...]] section names alone.
+#
+# `trigger` is a regular expression for the English text; the glossary warning is
+# only raised when it matches. Use single quotes in TOML for regular expressions.
+
+locale = "es"
+language = "Spanish"
+register = "tú"
+length_factor = 1.6
+inverted_punctuation = true
+
+[notes]
+register = "Neutral Spanish, tú. Address the reader directly; avoid usted and ustedes."
+word = "PairFree uses 'auriculares' for earbuds and headphones, 'ajustes' for the app's settings, and 'computadora' for a computer."
+names = "Look names, model names and vendor preset names may stay as they are; do not translate PairFree, Bluetooth, ANC, EQ, firmware, or a product name."
+ui = "Keep labels short. A button or a row title that grows too long is cut off on a phone."
+punctuation = "Questions open with ¿ and exclamations with ¡."
+percent = "Keep %% where the English has it: it is a literal percent sign."
+
+[[glossary]]
+english = "earbuds"
+spanish = "auriculares"
+forms = ["auricular", "auriculares"]
+trigger = '\b(earbud|earbuds)\b'
+note = "PairFree's word for the earbuds; also used for headphones."
+
+[[glossary]]
+english = "headphones"
+spanish = "auriculares"
+forms = ["auricular", "auriculares"]
+trigger = '\b(headphone|headphones)\b'
+note = "Same word as earbuds in PairFree."
+
+[[glossary]]
+english = "earbud"
+spanish = "auricular"
+forms = ["auricular", "auriculares"]
+trigger = '\bearbud\b'
+note = "One of the two; 'auriculares' is the pair."
+
+[[glossary]]
+english = "settings"
+spanish = "ajustes"
+forms = ["ajuste", "ajustes"]
+trigger = '\bsettings\b'
+note = "The app's own settings. Android's system Settings screen is 'Configuración'."
+
+[[glossary]]
+english = "phone"
+spanish = "teléfono"
+forms = ["teléfono", "teléfonos"]
+trigger = '\bphone\b'
+note = "Not 'móvil'."
+
+[[glossary]]
+english = "computer"
+spanish = "computadora"
+forms = ["computadora", "computadoras"]
+trigger = '\bcomputer\b'
+note = "Not 'ordenador'."
+
+[[glossary]]
+english = "pair"
+spanish = "emparejar"
+forms = ["empareja", "emparejar", "emparejamiento", "emparejados"]
+trigger = '\bpair(ing|ed)?\b'
+note = "To pair over Bluetooth; the noun is 'emparejamiento'."
+
+[[glossary]]
+english = "connect"
+spanish = "conectar"
+forms = ["conecta", "conectar", "conectado", "conectados", "conexión"]
+trigger = '\bconnect(ed|ing|ion)?\b'
+note = "Not 'vincular' for Bluetooth."
+
+[[glossary]]
+english = "update"
+spanish = "actualizar"
+forms = ["actualiza", "actualizar", "actualización", "actualizaciones"]
+trigger = '\bupdate[sd]?\b'
+note = "Firmware or app update."
+
+[[glossary]]
+english = "device"
+spanish = "dispositivo"
+forms = ["dispositivo", "dispositivos"]
+trigger = '\bdevice[s]?\b'
+note = ""
+
+[[glossary]]
+english = "battery"
+spanish = "batería"
+forms = ["batería", "baterías"]
+trigger = '\bbatter(y|ies)\b'
+note = ""
+
+[[glossary]]
+english = "charging case"
+spanish = "estuche de carga"
+forms = ["estuche", "estuche de carga"]
+trigger = '\b(case|charging case)\b'
+note = "The earbuds' case; 'estuche' is enough after the first mention."
+
+[[glossary]]
+english = "charge"
+spanish = "cargar"
+forms = ["carga", "cargar", "cargando", "cargado"]
+trigger = '\bcharg(e|ing|ed)\b'
+note = ""
+
+[[glossary]]
+english = "touch control"
+spanish = "control táctil"
+forms = ["táctil", "control táctil"]
+trigger = '\b(touch|tap)\b'
+note = "Tap is 'toca'; press and hold is 'mantén presionado'."
+
+[[glossary]]
+english = "tap"
+spanish = "toca"
+forms = ["toca", "tocar", "toque"]
+trigger = '\btap(ped|ping)?\b'
+note = "Imperative tú: 'toca'. Not 'pulsa' or 'pincha'."
+
+[[glossary]]
+english = "press and hold"
+spanish = "mantén presionado"
+forms = ["mantén", "mantener", "presionado", "presionados"]
+trigger = '\bpress (and|&) hold\b'
+note = "Imperative tú: 'mantén presionado'. Not 'mantenga'."
+
+[[glossary]]
+english = "equalizer"
+spanish = "ecualizador"
+forms = ["ecualizador", "ecualizadores", "ecualización"]
+trigger = '\bequaliz(er|ation)\b'
+note = "EQ stays EQ where the app uses the abbreviation."
+
+[[glossary]]
+english = "preset"
+spanish = "preajuste"
+forms = ["preajuste", "preajustes", "predefinido", "predefinidos"]
+trigger = '\bpreset[s]?\b'
+note = "An equalizer preset; 'preajuste' is short and understood."
+
+[[glossary]]
+english = "noise control"
+spanish = "control de ruido"
+forms = ["ruido", "control de ruido"]
+trigger = '\bnoise\b'
+note = "Noise cancelling is 'cancelación de ruido'; transparency is 'transparencia'."
+
+[[glossary]]
+english = "transparency"
+spanish = "transparencia"
+forms = ["transparencia", "transparente"]
+trigger = '\btransparen(cy|t)\b'
+note = ""
+
+[[glossary]]
+english = "firmware"
+spanish = "firmware"
+forms = ["firmware"]
+trigger = '\bfirmware\b'
+note = "Keep the word."
+
+[[glossary]]
+english = "microphone"
+spanish = "micrófono"
+forms = ["micrófono", "micrófonos"]
+trigger = '\bmicrophone[s]?\b'
+note = ""
+
+[[glossary]]
+english = "volume"
+spanish = "volumen"
+forms = ["volumen"]
+trigger = '\bvolume\b'
+note = ""
+
+[[glossary]]
+english = "call"
+spanish = "llamada"
+forms = ["llamada", "llamadas"]
+trigger = '\bcall[s]?\b'
+note = ""
+
+[[glossary]]
+english = "left"
+spanish = "izquierdo"
+forms = ["izquierdo", "izquierda"]
+trigger = '\bleft\b'
+note = "Izquierdo for a bud; izquierda for a side."
+
+[[glossary]]
+english = "right"
+spanish = "derecho"
+forms = ["derecho", "derecha"]
+trigger = '\bright\b'
+note = "Derecho for a bud; derecha for a side."
+
+[[glossary]]
+english = "notification"
+spanish = "notificación"
+forms = ["notificación", "notificaciones"]
+trigger = '\bnotification[s]?\b'
+note = "Plural: notificaciones, without an accent."
+
+[[glossary]]
+english = "permission"
+spanish = "permiso"
+forms = ["permiso", "permisos"]
+trigger = '\bpermission[s]?\b'
+note = ""
+
+[[glossary]]
+english = "language"
+spanish = "idioma"
+forms = ["idioma", "idiomas"]
+trigger = '\blanguage[s]?\b'
+note = "The app's language is 'idioma', not the language's own name."
+
+[[glossary]]
+english = "look"
+spanish = "estilo"
+forms = ["estilo", "estilos"]
+trigger = '\blook[s]?\b'
+note = "The app's look: 'estilo'."
+
+[[glossary]]
+english = "sound"
+spanish = "sonido"
+forms = ["sonido", "sonidos", "sonar"]
+trigger = '\bsound\b'
+note = ""
+
+[[glossary]]
+english = "report"
+spanish = "informe"
+forms = ["informe", "informes"]
+trigger = '\breport[s]?\b'
+note = "The device report and connection report stay in English; their buttons do not."
+
+[[glossary]]
+english = "recording"
+spanish = "grabación"
+forms = ["grabación", "grabaciones", "grabar"]
+trigger = '\brecord(ing|ed)?\b'
+note = ""
+
+[[glossary]]
+english = "fit test"
+spanish = "prueba de ajuste"
+forms = ["ajuste", "prueba de ajuste"]
+trigger = '\bfit test\b'
+note = ""
+
+[[glossary]]
+english = "hearing"
+spanish = "audición"
+forms = ["audición", "auditivo", "auditiva"]
+trigger = '\bhearing\b'
+note = "A hearing test is 'prueba de audición'; a hearing profile is 'perfil auditivo'."
+
+[[glossary]]
+english = "ear tip"
+spanish = "almohadilla"
+forms = ["almohadilla", "almohadillas"]
+trigger = '\bear ?tip[s]?\b'
+note = ""
+
+[[glossary]]
+english = "multipoint"
+spanish = "multipunto"
+forms = ["multipunto"]
+trigger = '\bmultipoint\b'
+note = ""
+
+[[glossary]]
+english = "low latency"
+spanish = "baja latencia"
+forms = ["latencia"]
+trigger = '\blatency\b'
+note = ""
+
+[[glossary]]
+english = "assistant"
+spanish = "asistente"
+forms = ["asistente"]
+trigger = '\bassistant\b'
+note = "Voice assistant: 'asistente de voz'."
+
+[[glossary]]
+english = "system"
+spanish = "sistema"
+forms = ["sistema"]
+trigger = '\bsystem\b'
+note = "'Same as the phone' is 'Igual que el teléfono'."
+
+# Words and forms to avoid. A warning, never a build error.
+[[avoid]]
+find = "audífonos"
+replace = "auriculares"
+note = "Neutral Spanish in this project uses auriculares."
+
+[[avoid]]
+find = "audífono"
+replace = "auricular"
+note = "Singular of the glossary word."
+
+[[avoid]]
+find = "móvil"
+replace = "teléfono"
+note = "Use teléfono."
+
+[[avoid]]
+find = "ordenador"
+replace = "computadora"
+note = "Use computadora."
+
+[[avoid]]
+find = "pulsa"
+replace = "toca"
+note = "For a touch control, use toca (tú)."
+
+[[avoid]]
+find = "pulsar"
+replace = "tocar"
+note = "For a touch control, use tocar."
+
+[[avoid]]
+find = "pincha"
+replace = "toca"
+note = "Use toca."
+
+[[avoid]]
+find = "el app"
+replace = "la app"
+note = "App is feminine: la app."
+
+[[avoid]]
+find = "un app"
+replace = "una app"
+note = "App is feminine: una app."
+
+[[avoid]]
+find = "del app"
+replace = "de la app"
+note = "App is feminine: de la app."
+
+[[avoid]]
+find = "al app"
+replace = "a la app"
+note = "App is feminine: a la app."
+
+# Formal address that should be tú. Each is a warning with a suggested rewrite.
+[[formal]]
+find = "usted"
+replace = ""
+note = "The project uses tú."
+
+[[formal]]
+find = "ustedes"
+replace = ""
+note = "Use tú for one reader; use ustedes only when the text really addresses several people."
+
+[[formal]]
+find = "escoja"
+replace = "elige"
+note = "Imperative tú: elige."
+
+[[formal]]
+find = "escojalos"
+replace = "elígelos"
+note = "Imperative tú: elígelos."
+
+[[formal]]
+find = "escojalas"
+replace = "elígelas"
+note = "Imperative tú: elígelas."
+
+[[formal]]
+find = "elija"
+replace = "elige"
+note = "Imperative tú: elige."
+
+[[formal]]
+find = "seleccione"
+replace = "selecciona"
+note = "Imperative tú: selecciona."
+
+[[formal]]
+find = "mantenga"
+replace = "mantén"
+note = "Imperative tú: mantén."
+
+[[formal]]
+find = "presione"
+replace = "presiona"
+note = "Imperative tú: presiona."
+
+[[formal]]
+find = "conecte"
+replace = "conecta"
+note = "Imperative tú: conecta."
+
+[[formal]]
+find = "desconecte"
+replace = "desconecta"
+note = "Imperative tú: desconecta."
+
+[[formal]]
+find = "configure"
+replace = "configura"
+note = "Imperative tú: configura."
+
+[[formal]]
+find = "abra"
+replace = "abre"
+note = "Imperative tú: abre."
+
+[[formal]]
+find = "cierre"
+replace = "cierra"
+note = "Imperative tú: cierra."
+
+[[formal]]
+find = "active"
+replace = "activa"
+note = "Imperative tú: activa."
+
+[[formal]]
+find = "desactive"
+replace = "desactiva"
+note = "Imperative tú: desactiva."
+
+[[formal]]
+find = "verifique"
+replace = "verifica"
+note = "Imperative tú: verifica."
+
+[[formal]]
+find = "asegúrese"
+replace = "asegúrate"
+note = "Imperative tú: asegúrate."
+
+[[formal]]
+find = "intente"
+replace = "intenta"
+note = "Imperative tú: intenta."
+
+[[formal]]
+find = "espere"
+replace = "espera"
+note = "Imperative tú: espera."
+
+# Spellings and set phrases that are safe to repair automatically. The UI shows
+# a button; nothing is changed without the translator pressing it.
+[[fixes]]
+find = "configuraciónes"
+replace = "configuraciones"
+note = "The plural of configuración has no accent."
+
+[[fixes]]
+find = "notificaciónes"
+replace = "notificaciones"
+note = "The plural of notificación has no accent."
+
+[[fixes]]
+find = "conexiónes"
+replace = "conexiones"
+note = "The plural of conexión has no accent."
+
+
+[[fixes]]
+find = "official"
+replace = "oficial"
+note = "Spanish spelling."
+
+[[fixes]]
+find = "accedimiento"
+replace = "acceso"
+note = "The noun is acceso."
+
+[[fixes]]
+find = "aparecza"
+replace = "aparezca"
+note = "Subjunctive of aparecer."

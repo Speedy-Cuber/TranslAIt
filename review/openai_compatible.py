@@ -1,0 +1,274 @@
+"""A small OpenAI-compatible client: LM Studio, Ollama, vLLM, llama.cpp, ...
+
+Only the endpoints this tool needs are used: GET /v1/models and
+POST /v1/chat/completions.  No request is made until the translator asks for a
+review or presses Test connection.
+"""
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.request
+
+import i18n
+
+FORM_KEYS = {"", "_", "text", "string", "suggestion", "zero", "one", "two", "few", "many", "other"}
+
+
+def _json_object(text) -> dict | None:
+    """The first JSON object in [text], also when it is fenced or surrounded by prose."""
+    value = str(text or "").strip()
+    if not value:
+        return None
+    value = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", value)
+    value = re.sub(r"\s*```$", "", value)
+    start, end = value.find("{"), value.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed = json.loads(value[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _strip_json(text) -> str:
+    """[text] without the JSON object it wraps, with leftover code fences removed."""
+    value = str(text or "")
+    start, end = value.find("{"), value.rfind("}")
+    if start < 0 or end <= start:
+        return value.strip()
+    rest = value[:start] + value[end + 1 :]
+    rest = re.sub(r"```[a-zA-Z0-9_-]*", "", rest).replace("```", "")
+    return re.sub(r"\s{2,}", " ", rest).strip()
+
+
+def _clean_value(value: str, depth: int = 0) -> str:
+    text = value.strip()
+    if depth > 3:
+        return text
+    parsed = _json_object(text)
+    if parsed is not None:
+        inner = _suggestion_map(parsed, depth + 1)
+        if len(inner) == 1:
+            return next(iter(inner.values()))
+    return text
+
+
+def _suggestion_map(value, depth: int = 0) -> dict:
+    """A form -> translation map from a dict, a JSON string, or a plain translation."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if isinstance(item, str) and item.strip():
+                out[str(key)] = _clean_value(item, depth)
+        return out
+    if isinstance(value, str):
+        parsed = _json_object(value)
+        if parsed is not None:
+            return _suggestion_map(parsed, depth + 1)
+        return {"": value.strip()} if value.strip() else {}
+    return {}
+
+
+def _bare_map(value) -> dict:
+    """A top-level `{"": "Salir"}` or `{"one": "..."}` map, without the review wrapper."""
+    if not isinstance(value, dict) or not value:
+        return {}
+    if any(key in value for key in ("verdict", "suggestions", "suggestion", "notes", "error")):
+        return {}
+    if value.get("glossary_suggestions"):
+        return {}
+    if all(isinstance(item, str) for item in value.values()) and all(str(key) in FORM_KEYS for key in value):
+        return value
+    return {}
+
+
+def _glossary_suggestions(value) -> list[dict]:
+    """Glossary changes a model proposes, in the shapes models use.
+
+    Accepts a list of objects (``english``/``spanish``/``forms``/``note``) or a
+    plain ``{"english": "spanish"}`` map. Entries without both words are dropped,
+    lengths are bounded, and the list is capped: these are proposals for a person
+    to approve, never something applied automatically.
+    """
+    items = []
+    if isinstance(value, list):
+        items = value
+    elif isinstance(value, dict):
+        if any(key in value for key in ("english", "spanish", "term")):
+            items = [value]
+        else:
+            items = [{"english": key, "spanish": item} for key, item in value.items()]
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in items[:8]:
+        if not isinstance(item, dict):
+            continue
+        english = item.get("english", item.get("term", ""))
+        spanish = item.get("spanish", item.get("translation", ""))
+        if not isinstance(english, str) or not isinstance(spanish, str):
+            continue
+        english = " ".join(english.split())[:120]
+        spanish = " ".join(spanish.split())[:160]
+        if not english or not spanish:
+            continue
+        key = english.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        forms = item.get("forms")
+        if isinstance(forms, str):
+            forms = [forms]
+        forms = [" ".join(str(form).split())[:80] for form in (forms or []) if str(form).strip()][:8]
+        note = item.get("note", item.get("reason", ""))
+        note = " ".join(str(note).split())[:300] if note else ""
+        out.append({"english": english, "spanish": spanish, "forms": forms, "note": note})
+        if len(out) >= 5:
+            break
+    return out
+
+
+def normalize_review(value: dict) -> dict:
+    """Accept the shapes models actually send, not only the one the prompt asks for."""
+    result = dict(value)
+    for key in ("glossary_suggestions", "glossary", "glossary_updates", "terms"):
+        if key in result:
+            suggestions = _glossary_suggestions(result.get(key))
+            if suggestions:
+                result["glossary_suggestions"] = suggestions
+            break
+    suggestions = _suggestion_map(result.get("suggestions"))
+    if not suggestions and "suggestion" in result:
+        suggestions = _suggestion_map(result.get("suggestion"))
+    if not suggestions and "translations" in result:
+        suggestions = _suggestion_map(result.get("translations"))
+    if not suggestions:
+        suggestions = _suggestion_map(_bare_map(result))
+    result["suggestions"] = suggestions
+    notes = result.get("notes")
+    if isinstance(notes, str):
+        notes = [notes]
+    if not isinstance(notes, list):
+        notes = []
+    kept = []
+    for note in notes:
+        text = str(note)
+        bare = _bare_map(_json_object(text) or {})
+        if bare:
+            for key, item in _suggestion_map(bare).items():
+                suggestions.setdefault(key, item)
+            rest = _strip_json(text)
+            if rest:
+                kept.append(rest)
+            continue
+        kept.append(text)
+    result["notes"] = kept
+    result.setdefault("glossary_suggestions", [])
+    return result
+
+
+
+class ReviewError(Exception):
+    pass
+
+
+def normalize_endpoint(endpoint: str) -> str:
+    """`http://localhost:1234`, `.../v1`, or a pasted full URL -> the /v1 base."""
+    url = (endpoint or "").strip().rstrip("/")
+    if not url:
+        raise ReviewError(i18n.t("No endpoint is set. Open Settings and enter the server's address."))
+    for suffix in ("/chat/completions", "/models"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)].rstrip("/")
+    if not url.endswith("/v1"):
+        url += "/v1"
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise ReviewError(i18n.t("The endpoint must start with http:// or https://."))
+    return url
+
+
+def _readable_error(raw: str) -> str:
+    """The server's own explanation, not a wall of JSON, when it gives one."""
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw.strip()[:500] or i18n.t("no explanation was sent.")
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("detail")
+            if message:
+                return str(message).strip()[:600]
+        if isinstance(error, str) and error.strip():
+            return error.strip()[:600]
+        message = payload.get("message") or payload.get("detail")
+        if message:
+            return str(message).strip()[:600]
+    return raw.strip()[:500] or i18n.t("no explanation was sent.")
+
+
+def _request(url: str, *, api_key: str = "", body: dict | None = None, timeout: float = 60):
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode("utf-8", "replace")[:2000]
+        detail = _readable_error(raw)
+        raise ReviewError(i18n.t("The server answered HTTP {code}: {detail}", code=error.code, detail=detail)) from error
+    except urllib.error.URLError as error:
+        reason = getattr(error, "reason", error)
+        raise ReviewError(i18n.t("Could not reach {url}: {reason}. Is the server running?", url=url, reason=reason)) from error
+    except TimeoutError as error:
+        raise ReviewError(i18n.t("{url} did not answer in {timeout} seconds.", url=url, timeout=f"{timeout:g}")) from error
+    except json.JSONDecodeError as error:
+        raise ReviewError(i18n.t("{url} did not answer with JSON.", url=url)) from error
+
+
+def list_models(endpoint: str, api_key: str = "", timeout: float = 15) -> list[str]:
+    url = normalize_endpoint(endpoint) + "/models"
+    payload = _request(url, api_key=api_key, timeout=timeout)
+    data = payload.get("data", payload if isinstance(payload, list) else [])
+    models = []
+    for item in data:
+        if isinstance(item, dict):
+            name = item.get("id") or item.get("name")
+            if name:
+                models.append(str(name))
+    return sorted(set(models))
+
+
+def chat(endpoint: str, model: str, messages: list[dict], *, api_key: str = "", temperature: float = 0.2, timeout: float = 120) -> str:
+    if not model:
+        raise ReviewError(i18n.t("No model is set. Open Settings, fetch the models and pick one."))
+    url = normalize_endpoint(endpoint) + "/chat/completions"
+    body = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 700,
+        "stream": False,
+    }
+    payload = _request(url, api_key=api_key, body=body, timeout=timeout)
+    try:
+        return payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise ReviewError(i18n.t("The server answered without a message.")) from error
+
+
+def parse_review(text: str) -> dict:
+    """The model's JSON answer, or a readable fallback when it wrote prose."""
+    cleaned = text.strip()
+    value = _json_object(cleaned)
+    if value is not None:
+        return normalize_review(value)
+    return {"verdict": "unclear", "notes": [text.strip()], "suggestions": {}}

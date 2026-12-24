@@ -1,0 +1,40 @@
+[project]
+# The checkout that holds the language files.
+repo = "/home/user/Projects/pairfree-es/PairFree"
+source = "android/app/src/main/res/values/strings.xml"
+target = "android/app/src/main/res/values-es/strings.xml"
+source_language = "en"
+target_language = "es"
+# PairFree's own text only; vendor_* preset wording is deliberately left out.
+include_vendor = false
+exclude_prefixes = ["vendor_"]
+
+[format]
+# See formats/.  "auto" picks the adapter from the source file: .xml is Android
+# resources, .json is a JSON catalog. Name a module to force one.
+adapter = "auto"
+
+[paths]
+# State, history and backups. Keep this outside the repository.
+state = "state"
+
+[rules]
+# The language's glossary and checks. A relative path is from this file.
+file = "rules/es-419.toml"
+
+[review]
+# Any OpenAI-compatible server: LM Studio, Ollama, vLLM, llama.cpp...
+# LM Studio's local server normally listens on http://localhost:1234/v1.
+endpoint = "http://localhost:1234/v1"
+model = ""
+temperature = 0.2
+timeout = 120
+rules_only = false
+
+[ui]
+# The translator's own interface language: static/i18n/<language>.json.
+# Copy en.json to es.json (or another code), translate the values, and set it here.
+language = "en"
+port = 8765
+open_browser = true
+font_size = 15

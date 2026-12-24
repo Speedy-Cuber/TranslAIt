@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TranslAIt</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <span class="wordmark" aria-label="TranslAIt">Transl<span class="wordmark-ai">AI</span>t</span>
+      <span id="target-path" data-i18n-title="What is being translated" title="What is being translated"></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="progress-wrap" data-i18n-title="Translated, kept in English and skipped entries" title="Translated, kept in English and skipped entries">
+      <div class="progress"><i id="progress-translated"></i><i id="progress-kept"></i><i id="progress-skipped"></i></div>
+      <span class="progress-label" id="progress-label">—</span>
+    </div>
+    <div class="header-actions">
+      <div class="font-controls" data-i18n-aria-label="Text size" aria-label="Text size">
+        <button id="font-down" data-i18n-title="Smaller text" data-i18n-aria-label="Smaller text" title="Smaller text" aria-label="Smaller text">A−</button>
+        <button id="font-reset" data-i18n-title="Reset text size" data-i18n-aria-label="Reset text size" title="Reset text size" aria-label="Reset text size">A</button>
+        <button id="font-up" data-i18n-title="Larger text" data-i18n-aria-label="Larger text" title="Larger text" aria-label="Larger text">A+</button>
+      </div>
+      <button class="btn icon" id="theme-toggle" data-i18n-title="Light or dark" data-i18n-aria-label="Light or dark" title="Light or dark" aria-label="Light or dark">◐</button>
+      <button class="btn icon" id="undo-btn" data-i18n-title="Undo the last saved action (Alt+Z)" data-i18n-aria-label="Undo" title="Undo the last saved action (Alt+Z)" aria-label="Undo">↶</button>
+      <button class="btn icon" id="redo-btn" data-i18n-title="Redo (Alt+Shift+Z)" data-i18n-aria-label="Redo" title="Redo (Alt+Shift+Z)" aria-label="Redo">↷</button>
+      <button class="btn" id="settings-btn" data-i18n="Settings" data-i18n-title="Settings" title="Settings">Settings</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div id="notifications" role="region" data-i18n-aria-label="Notifications" aria-label="Notifications" aria-live="polite"></div>
+    <section class="pane ai" data-i18n-aria-label="Chat about the entry" aria-label="Chat about the entry">
+      <div class="pane-head">
+        <h2 data-i18n="Chat">Chat</h2>
+        <span class="count" id="entry-caption"></span>
+        <div class="spacer"></div>
+        <span class="count" id="ai-model"></span>
+        <span class="count" id="ai-mode"></span>
+        <button class="btn ghost small" id="clear-chat" data-i18n="Clear" data-i18n-title="Clear the conversation" title="Clear the conversation">Clear</button>
+      </div>
+      <div class="chat-log" id="chat-log">
+        <div class="chat-empty">
+          <h3 data-i18n="Ask about this entry">Ask about this entry</h3>
+          <p><span data-i18n="Local checks run as you type and show under the Spanish box; problems also appear as a notification at the top.">Local checks run as you type and show under the Spanish box; problems also appear as a notification at the top.</span> <strong data-i18n="Review with AI">Review with AI</strong><span data-i18n=", under the editor, sends only this entry, its context and the glossary to your local model.">, under the editor, sends only this entry, its context and the glossary to your local model.</span></p>
+          <p><kbd>Enter</kbd> <span data-i18n="reviews (use Shift+Enter for a line break);">reviews (use Shift+Enter for a line break);</span>
+             <kbd>Tab</kbd> <span data-i18n="inserts the missing English placeholders;">inserts the missing English placeholders;</span>
+             <kbd>Ctrl</kbd>+<kbd>Enter</kbd> <span data-i18n="saves and goes on. You can ask a question below at any time.">saves and goes on. You can ask a question below at any time.</span></p>
+        </div>
+      </div>
+      <div class="chat-composer">
+        <input id="ask-input" type="text" data-i18n-placeholder="Ask about this entry…" placeholder="Ask about this entry…" autocomplete="off"
+               data-i18n-aria-label="Ask the model about this entry" aria-label="Ask the model about this entry">
+        <button class="btn primary" id="ask-send" data-i18n="Send">Send</button>
+      </div>
+    </section>
+
+    <div class="pane right">
+      <section class="pane search-pane" data-i18n-aria-label="Search and glossary" aria-label="Search and glossary">
+        <div class="pane-head">
+          <h2 data-i18n="Search">Search</h2>
+          <div class="spacer"></div>
+          <span class="count" id="search-count"></span>
+        </div>
+        <div class="search-body">
+          <div class="search-controls">
+            <input id="search-input" type="search" data-i18n-placeholder="English, Spanish or entry name…" placeholder="English, Spanish or entry name…"
+                   autocomplete="off" spellcheck="false" data-i18n-aria-label="Search translation memory" aria-label="Search translation memory">
+            <select id="search-scope" data-i18n-aria-label="Search in" aria-label="Search in">
+              <option value="all" data-i18n="All">All</option>
+              <option value="english" data-i18n="English">English</option>
+              <option value="spanish" data-i18n="Spanish">Spanish</option>
+              <option value="name" data-i18n="Entry name">Entry name</option>
+            </select>
+            <select id="search-status" data-i18n-aria-label="Status" aria-label="Status">
+              <option value="" data-i18n="Any status">Any status</option>
+              <option value="pending" data-i18n="Pending">Pending</option>
+              <option value="translated" data-i18n="Translated">Translated</option>
+              <option value="kept" data-i18n="Kept in English">Kept in English</option>
+              <option value="skipped" data-i18n="Skipped">Skipped</option>
+            </select>
+          </div>
+          <div class="search-view">
+            <select id="search-view" data-i18n-aria-label="View" aria-label="View">
+              <option value="all" data-i18n="All">All</option>
+              <option value="results" data-i18n="Results">Results</option>
+              <option value="glossary" data-i18n="Glossary">Glossary</option>
+            </select>
+          </div>
+          <div class="search-section" id="section-results">
+            <div class="search-section-title" data-i18n="Results">Results</div>
+            <div class="search-results" id="search-results">
+              <div class="search-meta" data-i18n="Type to search the English file, the Spanish file and the glossary.">Type to search the English file, the Spanish file and the glossary.</div>
+            </div>
+          </div>
+          <div class="search-section" id="section-glossary">
+            <div class="search-section-title" data-i18n="Glossary">Glossary</div>
+            <div class="glossary-list" id="glossary-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane editor-pane" data-i18n-aria-label="Translation editor" aria-label="Translation editor">
+        <div class="pane-head">
+          <h2 data-i18n="Translation">Translation</h2>
+          <div class="spacer"></div>
+          <span class="count" id="entry-status"></span>
+        </div>
+        <div class="editor-scroll" id="editor">
+          <div class="empty-state" data-i18n="Loading…">Loading…</div>
+        </div>
+        <div class="editor-foot" id="editor-foot"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="settings-modal" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-head">
+      <h2 id="settings-title" data-i18n="Settings">Settings</h2>
+      <div class="spacer"></div>
+      <button class="btn ghost small" id="settings-close" data-i18n="Close" data-i18n-aria-label="Close settings" aria-label="Close settings">Close</button>
+    </div>
+    <div class="tabs settings-tabs" role="tablist">
+      <button class="tab active" data-settings-tab="general" role="tab" aria-selected="true" data-i18n="General">General</button>
+      <button class="tab" data-settings-tab="file" role="tab" aria-selected="false" data-i18n="File">File</button>
+      <button class="tab" data-settings-tab="model" role="tab" aria-selected="false" data-i18n="Model">Model</button>
+    </div>
+    <div class="modal-body">
+      <div class="migration-banner" id="migration-banner" hidden>
+        <strong data-i18n="This target file looks like a full copy.">This target file looks like a full copy.</strong>
+        <span id="migration-text"></span>
+        <div class="inline" style="margin-top:0.55rem">
+          <button class="btn" id="migrate-btn" data-i18n="Back up and make it sparse">Back up and make it sparse</button>
+        </div>
+      </div>
+
+      <section class="settings-pane" data-settings-pane="general">
+        <div class="form-row">
+          <label for="ui-language" data-i18n="Interface language">Interface language</label>
+          <select id="ui-language"></select>
+          <div class="help" data-i18n="The language of this tool's own buttons and messages, from static/i18n/<language>.json. A missing key falls back to English.">The language of this tool's own buttons and messages, from static/i18n/<language>.json. A missing key falls back to English.</div>
+        </div>
+        <div class="form-row">
+          <label for="target-language" data-i18n="Target language">Target language</label>
+          <select id="target-language"></select>
+          <div class="help" data-i18n="What the entries are translated into. The target path follows it while it still uses the default folder.">What the entries are translated into. The target path follows it while it still uses the default folder.</div>
+        </div>
+        <div class="form-row">
+          <label for="localization" data-i18n="Localization">Localization</label>
+          <select id="localization"></select>
+          <div class="help" data-i18n="The regional variant of the target language. Its rules file supplies the glossary and checks; the target file and its folder stay as they are.">The regional variant of the target language. Its rules file supplies the glossary and checks; the target file and its folder stay as they are.</div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-repo" data-i18n="Repository folder">Repository folder</label>
+          <div class="inline">
+            <input id="cfg-repo" type="text" spellcheck="false">
+            <button class="btn" id="repo-browse" data-i18n="Browse…" data-i18n-title="Choose the repository folder with your file manager" title="Choose the repository folder with your file manager">Browse…</button>
+          </div>
+          <button class="btn" id="locate-files" data-i18n="Locate files" data-i18n-title="Show which files these settings point to and whether they exist" title="Show which files these settings point to and whether they exist">Locate files</button>
+          <div class="paths locate-results" id="locate-results" hidden></div>
+          <div class="help" data-i18n="The checkout that holds the language files. Locate files looks inside it for an English values/strings.xml or i18n/en.json.">The checkout that holds the language files. Locate files looks inside it for an English values/strings.xml or i18n/en.json.</div>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="ai-prefill">
+          <span><strong data-i18n="AI pre-fill.">AI pre-fill.</strong> <span data-i18n="When you open an empty entry, the agent fills the translation box for you to approve. It never replaces text you have typed, and Rules only mode overrides it.">When you open an empty entry, the agent fills the translation box for you to approve. It never replaces text you have typed, and Rules only mode overrides it.</span></span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="rules-only">
+          <span><strong data-i18n="Rules only.">Rules only.</strong> <span data-i18n="Never send an entry to the endpoint. Local checks keep working.">Never send an entry to the endpoint. Local checks keep working.</span></span>
+        </label>
+      </section>
+
+      <section class="settings-pane" data-settings-pane="file" hidden>
+        <div class="form-row">
+          <label for="cfg-source" data-i18n="Source file">Source file</label>
+          <input id="cfg-source" type="text" spellcheck="false">
+          <div class="help" data-i18n="The English text to translate from. Relative to the repository folder, or absolute.">The English text to translate from. Relative to the repository folder, or absolute.</div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-target" data-i18n="Target file">Target file</label>
+          <input id="cfg-target" type="text" spellcheck="false">
+          <div class="help" data-i18n="Where the translation is written. When switching files changes the entries, the undo history and decisions are copied to state/backup first.">Where the translation is written. When switching files changes the entries, the undo history and decisions are copied to state/backup first.</div>
+        </div>
+        <div class="form-row">
+          <label data-i18n="Files and rules">Files and rules</label>
+          <div class="paths" id="paths"></div>
+        </div>
+        <div class="pane-foot">
+          <button class="btn" id="reload-btn" data-i18n="Reload file" data-i18n-title="Read the target file from disk again" title="Read the target file from disk again">Reload file</button>
+        </div>
+      </section>
+
+      <section class="settings-pane" data-settings-pane="model" hidden>
+        <div class="form-row">
+          <label for="endpoint" data-i18n="OpenAI-compatible endpoint">OpenAI-compatible endpoint</label>
+          <input id="endpoint" type="text" data-i18n-placeholder="http://localhost:1234/v1" placeholder="http://localhost:1234/v1" spellcheck="false">
+          <div class="help"><span data-i18n="LM Studio's local server is normally">LM Studio's local server is normally</span> <code>http://localhost:1234/v1</code><span data-i18n=". The endpoint is called only when you press Review or Test connection.">. The endpoint is called only when you press Review or Test connection.</span></div>
+        </div>
+
+        <div class="form-row">
+          <label for="model" data-i18n="Model">Model</label>
+          <div class="inline">
+            <input id="model" type="text" list="model-list" data-i18n-placeholder="the model id, e.g. a loaded LM Studio model" placeholder="the model id, e.g. a loaded LM Studio model" spellcheck="false" autocomplete="off">
+            <datalist id="model-list"></datalist>
+            <button class="btn" id="models-btn" data-i18n="Refresh" data-i18n-title="Fetch the model list from the endpoint" title="Fetch the model list from the endpoint">Refresh</button>
+          </div>
+          <div class="help" id="models-help" data-i18n="Load a model in LM Studio, then press Refresh.">Load a model in LM Studio, then press Refresh.</div>
+        </div>
+
+        <div class="form-row">
+          <label for="api-key" data-i18n="API key (optional)">API key (optional)</label>
+          <input id="api-key" type="password" data-i18n-placeholder="Leave blank to keep the stored key" placeholder="Leave blank to keep the stored key" spellcheck="false" autocomplete="off">
+          <div class="help" id="key-help" data-i18n="Only needed if your server asks for one. Stored locally in the state folder.">Only needed if your server asks for one. Stored locally in the state folder.</div>
+          <label class="check"><input type="checkbox" id="clear-key"> <span data-i18n="Clear the stored key">Clear the stored key</span></label>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="temperature" data-i18n="Temperature">Temperature</label>
+            <input id="temperature" type="number" min="0" max="2" step="0.1">
+          </div>
+          <div class="form-row">
+            <label for="timeout" data-i18n="Timeout (seconds)">Timeout (seconds)</label>
+            <input id="timeout" type="number" min="1" max="1200" step="1">
+          </div>
+        </div>
+
+        <div class="settings-status" id="settings-status"></div>
+        <div class="pane-foot">
+          <button class="btn" id="test-btn" data-i18n="Test connection">Test connection</button>
+        </div>
+      </section>
+    </div>
+    <div class="modal-foot">
+      <div class="settings-status" id="save-all-status"></div>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="settings-cancel" data-i18n="Cancel">Cancel</button>
+      <button class="btn primary" id="settings-save" data-i18n="Save settings">Save settings</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
