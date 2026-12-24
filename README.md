@@ -91,7 +91,7 @@ exclude_prefixes = ["vendor_"]
 Android resources, `.json` is a catalog of English text to translated text (the
 shape TranslAIt's own `static/i18n/en.json` uses). Name a module to force one.
 
-PairFree's own text is the queue (2,419 entries in 0.24.1: include the generated
+PairFree's own text is the queue (3,331 entries in 0.32.0: include the generated
 `preset_name_*` names, leave out `translatable="false"` and `vendor_*`). To
 translate vendor wording too, set `include_vendor = true`.
 
@@ -117,20 +117,20 @@ the file in source order. It also writes `state/migration-report.json`.
 ## The screen
 
 - **Left half — Chat**: ask the model about the current entry at any time. Each
-  question carries the English, the current Spanish, the local checks, the
+  question carries the source text, the current translation, the local checks, the
   glossary and the last few turns, so follow-ups work. **Review with AI** adds the
   model's verdict, notes and suggestions here. Suggestions are recognised even
   when the model writes them as JSON text or puts them in a note, and each one
   gets its own **Apply this** button. If the model also proposes a glossary word
-  (say, the term this phone's own Spanish UI uses), the proposal appears under
-  the suggestion with an editable Spanish word and a **Use in glossary** button.
+  (say, the term the phone's own UI uses), the proposal appears under
+  the suggestion with an editable translated word and a **Use in glossary** button.
   Nothing is written to the rules file until you press that button. A small divider marks each entry
   change; **Clear** empties the conversation. Saving shows a short typing
   indicator here while the entry is written.
-- **Top right**: search. Search the English text, the Spanish text or entry names,
+- **Top right**: search. Search the source text, the translated text or entry names,
   or switch to **Glossary** for the project's terms. Click a result to open it.
 - **Bottom right**: the English entry (with its context comment and placeholders)
-  and the Spanish editor. **Review with AI** sits under the editor with the save
+  and the translation editor. **Review with AI** sits under the editor with the save
   buttons. Errors block saving; warnings and notes do not.
 - **Top of the window**: notifications. Errors and warnings stay until dismissed;
   saved/kept/undone confirmations fade after a few seconds. At most three are
@@ -143,8 +143,8 @@ does not act on it.
 |---|---|
 | Save and go to the next undecided entry | `Ctrl`+`Enter` |
 | Save and stay | `Ctrl`+`Shift`+`Enter` |
-| Review (rules and model) | `Enter` in the Spanish box, or `Alt`+`R` |
-| Insert the missing English placeholders | `Tab` in the Spanish box |
+| Review (rules and model) | `Enter` in the translation box, or `Alt`+`R` |
+| Insert the missing English placeholders | `Tab` in the translation box |
 | Ask about this entry | type in the chat box, then `Enter` |
 | Apply the last model suggestion | `Alt`+`A` |
 | Skip | `Alt`+`S` |
@@ -160,8 +160,8 @@ does not act on it.
 (`Alt`+`Z`) is different: every save, keep and skip is journalled with the entry
 before and after it, and undo/redo survive a restart.
 
-`Tab` in a Spanish box inserts the missing English placeholders and does not move
-focus. Use `Shift`+`Tab` to leave the box.
+`Tab` in a translation box inserts the missing English placeholders and does not
+move focus. Use `Shift`+`Tab` to leave the box.
 
 ## Checks
 
@@ -208,7 +208,7 @@ The file is data, not code:
 
 The glossary can also be changed from the screen. The model may add
 `glossary_suggestions` to a review, and each one becomes a card with an editable
-Spanish word. **Use in glossary** writes it into the active rules file: an
+translated word. **Use in glossary** writes it into the active rules file: an
 existing term with the same English text keeps its `trigger` and gets the new
 `spanish`, `forms` and `note`; a new one gains a word-boundary `trigger` built
 from its English text. The previous rules file is copied to `state/backup/`
@@ -267,7 +267,7 @@ Everything outside the repository is under `state/` (change it with
 - `history.jsonl`: one line per committed action, with the entry before and after.
 - `projects/<key>/`: each source/target pair's own `state.json` and `history.jsonl`,
   written when you switch away; restored when you switch back.
-- `settings.json`: endpoint, model, temperature, timeout, rules-only and AI pre-fill switches, optional key (mode 0600).
+- `settings.json`: saved endpoints (each with its name, endpoint, model, temperature, timeout and optional key), the chosen endpoint, and the rules-only and AI pre-fill switches (mode 0600).
 - `backup/`: the pre-migration file with its SHA-256; history before migration;
   the history of a file whose entry set changed; and the rules file before each
   glossary edit.
