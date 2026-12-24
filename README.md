@@ -43,33 +43,45 @@ while **AI pre-fill** is on.
 ![Settings — Model](docs/screenshots/settings-model.jpg)
 
 The drop-down at the top keeps saved endpoints. Pick one to switch providers;
-the fields below show its name, address, model, key, temperature and timeout.
+the fields below show its name, address, model, key, temperature, timeout and
+**Turn off model reasoning**.
 **Add** creates another saved endpoint and **Delete** removes the chosen one.
 Edits to all of them are kept when you press **Save settings**. The chosen
 endpoint is used for reviews, chat and AI pre-fill, and the first one starts
 from the `[review]` section of `config.toml`.
 
+**Turn off model reasoning** is on by default and asks the endpoint to skip
+thinking (`reasoning_effort` = `none`), so thinking models answer faster and
+shorter. Turn it off to keep the reasoning; it appears in a collapsible
+**Reasoning** block under each chat answer, like **Raw answer** under a review.
+
 ### Set up the files
 
 Open **Settings → General** to choose what the tool reads and writes:
 
-- **Interface language** changes this tool's own buttons and messages.
+- **Interface language** changes this tool's own buttons and messages, and
+  **Text size (px)** sets the default page text size.
+- **Source language** is the code of the source text (for example `en`);
+  **Locate files** uses it to find `i18n/<code>.json` in JSON catalogs.
 - **Target language** sets what the entries are translated into. **Localization**
   selects a regional variant; its rules file supplies the glossary and checks,
   while the target file stays in its folder.
 - **Repository folder** is the project checkout that holds your text files. Use
-  **Browse…** to pick it, then **Locate files** to scan that folder for an English
-  `values/strings.xml` or `i18n/en.json` and fill the source and target paths.
+  **Browse…** to pick it, then **Locate files** to scan that folder for
+  `values/strings.xml` or `i18n/<source-language>.json` and fill the source and
+  target paths.
 - **AI pre-fill** drafts translations for empty entries when you open them; text
   you have typed is never replaced.
 - **Rules only** keeps local checks working but never sends an entry to the
   endpoint.
 
-**File** switches which source and target files you work from. Each pair keeps
-its own decisions and undo history, so switching back restores them; before a
-changed entry set replaces the old one, it is copied to `state/backup/`.
-Changes to the language, repository, source and target edit `config.toml` in
-place, keeping its comments; the rest goes to `state/settings.json`.
+**File** switches which source and target files you work from, chooses the
+**Format adapter** and optional **Target file header**, and controls which
+entries enter the queue through **Include filtered-out entries** and
+**Excluded prefixes**. Each pair keeps its own decisions and undo history, so
+switching back restores them; before a changed entry set replaces the old one,
+it is copied to `state/backup/`. These settings edit `config.toml` in place,
+keeping its comments; AI endpoints and the toggles go to `state/settings.json`.
 
 ![Settings — General](docs/screenshots/settings-general.jpg)
 
@@ -90,7 +102,8 @@ exclude_prefixes = ["vendor_"]
 
 `[format] adapter = "auto"` picks the adapter from the source extension: `.xml` is
 Android resources, `.json` is a catalog of English text to translated text (the
-shape TranslAIt's own `static/i18n/en.json` uses). Name a module to force one.
+shape TranslAIt's own `static/i18n/en.json` uses). Pick a built-in adapter in
+**Settings → File** or name a module in `formats/` without `.py` to force one.
 
 The queue is the source file's translatable entries: generated names such as
 `preset_name_*` are included, while entries marked `translatable="false"` and
@@ -242,7 +255,7 @@ Everything outside the repository is under `state/` (change it with
 - `history.jsonl`: one line per committed action, with the entry before and after.
 - `projects/<key>/`: each source/target pair's own `state.json` and `history.jsonl`,
   written when you switch away; restored when you switch back.
-- `settings.json`: saved endpoints (each with its name, endpoint, model, temperature, timeout and optional key), the chosen endpoint, and the rules-only and AI pre-fill switches (mode 0600).
+- `settings.json`: saved endpoints (each with its name, endpoint, model, temperature, timeout and optional key), the chosen endpoint, and the rules-only, AI pre-fill and turn-off-reasoning switches (mode 0600).
 - `backup/`: the pre-migration file with its SHA-256; history before migration;
   the history of a file whose entry set changed; and the rules file before each
   glossary edit.

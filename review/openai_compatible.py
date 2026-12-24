@@ -247,7 +247,36 @@ def list_models(endpoint: str, api_key: str = "", timeout: float = 15) -> list[s
     return sorted(set(models))
 
 
-def chat(endpoint: str, model: str, messages: list[dict], *, api_key: str = "", temperature: float = 0.2, timeout: float = 120) -> str:
+def _split_reasoning(content: str, reasoning: str = "") -> tuple[str, str]:
+    """Separate inline think blocks that some servers leave inside content."""
+    if "<think>" not in content:
+        return content, reasoning
+    kept: list[str] = []
+    found: list[str] = []
+    pos = 0
+    while True:
+        start = content.find("<think>", pos)
+        if start < 0:
+            kept.append(content[pos:])
+            break
+        kept.append(content[pos:start])
+        end = content.find("</think>", start + len("<think>"))
+        if end < 0:
+            found.append(content[start + len("<think>"):])
+            break
+        found.append(content[start + len("<think>"):end])
+        pos = end + len("</think>")
+    parts = [reasoning.strip()] if reasoning.strip() else []
+    parts.extend(part.strip() for part in found if part.strip())
+    return "".join(kept), "\n\n".join(parts)
+
+
+def chat_reply(endpoint: str, model: str, messages: list[dict], *, api_key: str = "", temperature: float = 0.2, timeout: float = 120, max_tokens: int = 700, disable_reasoning: bool = False) -> dict:
+    """Return the answer and the model's reasoning separately.
+
+    ``disable_reasoning`` asks servers that understand it (LM Studio, vLLM and
+    recent OpenAI-compatible APIs) to skip thinking with reasoning_effort=none.
+    """
     if not model:
         raise ReviewError(i18n.t("No model is set. Open Settings, fetch the models and pick one."))
     url = normalize_endpoint(endpoint) + "/chat/completions"
@@ -255,14 +284,43 @@ def chat(endpoint: str, model: str, messages: list[dict], *, api_key: str = "", 
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": 700,
+        "max_tokens": int(max_tokens),
         "stream": False,
     }
+    if disable_reasoning:
+        body["reasoning_effort"] = "none"
     payload = _request(url, api_key=api_key, body=body, timeout=timeout)
     try:
-        return payload["choices"][0]["message"]["content"]
+        message = payload["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as error:
         raise ReviewError(i18n.t("The server answered without a message.")) from error
+    if not isinstance(message, dict):
+        raise ReviewError(i18n.t("The server answered without a message."))
+    content = message.get("content")
+    content = content if isinstance(content, str) else ""
+    reasoning = message.get("reasoning_content")
+    reasoning = reasoning if isinstance(reasoning, str) else ""
+    content, reasoning = _split_reasoning(content, reasoning)
+    return {"content": content, "reasoning": reasoning.strip()}
+
+
+def chat(endpoint: str, model: str, messages: list[dict], *, api_key: str = "", temperature: float = 0.2, timeout: float = 120, max_tokens: int = 700, disable_reasoning: bool = False) -> str:
+    reply = chat_reply(
+        endpoint,
+        model,
+        messages,
+        api_key=api_key,
+        temperature=temperature,
+        timeout=timeout,
+        max_tokens=max_tokens,
+        disable_reasoning=disable_reasoning,
+    )
+    content = reply["content"]
+    if not content.strip() and reply["reasoning"].strip():
+        # Thinking models may put the answer in reasoning_content when the
+        # token budget ran out during reasoning.
+        content = reply["reasoning"]
+    return content
 
 
 def parse_review(text: str) -> dict:

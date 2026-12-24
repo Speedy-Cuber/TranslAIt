@@ -118,9 +118,13 @@ def set_toml_value(text: str, section: str, key: str, value) -> str:
 
     The first assignment of the key inside the section is replaced; when the key is
     missing it is added right after the section header; a missing section is appended
-    at the end of the file.  Strings are written as TOML basic strings.
+    at the end of the file.  Strings are written as TOML basic strings and lists as
+    inline arrays.
     """
-    rendered = json.dumps(value if isinstance(value, str) else value, ensure_ascii=False)
+    if isinstance(value, list):
+        rendered = "[" + ", ".join(json.dumps(str(item), ensure_ascii=False) for item in value) + "]"
+    else:
+        rendered = json.dumps(value, ensure_ascii=False)
     lines = text.split("\n")
     start = None
     for index, line in enumerate(lines):

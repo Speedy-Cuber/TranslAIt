@@ -244,6 +244,7 @@ class Handler(BaseHTTPRequestHandler):
                         str(body.get("target", "")),
                         str(body.get("applied_target_language", "")),
                         str(body.get("localization", "")),
+                        str(body.get("source_language", "")),
                     ),
                 })
             elif path == "/api/models":

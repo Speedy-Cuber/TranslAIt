@@ -147,6 +147,16 @@
           <div class="help" data-i18n="The language of this tool's own buttons and messages, from static/i18n/<language>.json. A missing key falls back to English.">The language of this tool's own buttons and messages, from static/i18n/<language>.json. A missing key falls back to English.</div>
         </div>
         <div class="form-row">
+          <label for="cfg-font-size" data-i18n="Text size (px)">Text size (px)</label>
+          <input id="cfg-font-size" type="number" min="11" max="24" step="1">
+          <div class="help" data-i18n="Default page text size. The A− and A+ buttons still adjust it for this browser.">Default page text size. The A− and A+ buttons still adjust it for this browser.</div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-source-language" data-i18n="Source language">Source language</label>
+          <input id="cfg-source-language" type="text" data-i18n-placeholder="en" placeholder="en" spellcheck="false">
+          <div class="help" data-i18n="Language code of the source text, such as en. Locate files uses it to find i18n/<code>.json in JSON catalogs.">Language code of the source text, such as en. Locate files uses it to find i18n/&lt;code&gt;.json in JSON catalogs.</div>
+        </div>
+        <div class="form-row">
           <label for="target-language" data-i18n="Target language">Target language</label>
           <select id="target-language"></select>
           <div class="help" data-i18n="What the entries are translated into. The target path follows it while it still uses the default folder.">What the entries are translated into. The target path follows it while it still uses the default folder.</div>
@@ -164,7 +174,7 @@
           </div>
           <button class="btn" id="locate-files" data-i18n="Locate files" data-i18n-title="Show which files these settings point to and whether they exist" title="Show which files these settings point to and whether they exist">Locate files</button>
           <div class="paths locate-results" id="locate-results" hidden></div>
-          <div class="help" data-i18n="The checkout that holds the language files. Locate files looks inside it for an English values/strings.xml or i18n/en.json.">The checkout that holds the language files. Locate files looks inside it for an English values/strings.xml or i18n/en.json.</div>
+          <div class="help" data-i18n="The checkout that holds the language files. Locate files looks inside it for values/strings.xml or i18n/<source-language>.json.">The checkout that holds the language files. Locate files looks inside it for values/strings.xml or i18n/&lt;source-language&gt;.json.</div>
         </div>
         <label class="check">
           <input type="checkbox" id="ai-prefill">
@@ -186,6 +196,29 @@
           <label for="cfg-target" data-i18n="Target file">Target file</label>
           <input id="cfg-target" type="text" spellcheck="false">
           <div class="help" data-i18n="Where the translation is written. When switching files changes the entries, the undo history and decisions are copied to state/backup first.">Where the translation is written. When switching files changes the entries, the undo history and decisions are copied to state/backup first.</div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-adapter" data-i18n="Format adapter">Format adapter</label>
+          <select id="cfg-adapter">
+            <option value="auto">auto</option>
+            <option value="android_xml">android_xml</option>
+            <option value="json_catalog">json_catalog</option>
+          </select>
+          <div class="help" data-i18n="auto picks by the source file extension. android_xml and json_catalog force a built-in adapter.">auto picks by the source file extension. android_xml and json_catalog force a built-in adapter.</div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-header" data-i18n="Target file header">Target file header</label>
+          <textarea id="cfg-header" rows="4" spellcheck="false" data-i18n-placeholder="Default header" placeholder="Default header"></textarea>
+          <div class="help" data-i18n="Custom text at the top of an XML target file. Leave blank to use the default header.">Custom text at the top of an XML target file. Leave blank to use the default header.</div>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="cfg-include-vendor">
+          <span><strong data-i18n="Include filtered-out entries.">Include filtered-out entries.</strong> <span data-i18n="When on, entries whose names start with an excluded prefix below are added to the queue anyway.">When on, entries whose names start with an excluded prefix below are added to the queue anyway.</span></span>
+        </label>
+        <div class="form-row">
+          <label for="cfg-exclude-prefixes" data-i18n="Excluded prefixes">Excluded prefixes</label>
+          <input id="cfg-exclude-prefixes" type="text" spellcheck="false" data-i18n-placeholder="vendor_" placeholder="vendor_">
+          <div class="help" data-i18n="Comma-separated entry-name prefixes left out of the queue while Include filtered-out entries is off.">Comma-separated entry-name prefixes left out of the queue while Include filtered-out entries is off.</div>
         </div>
         <div class="form-row">
           <label data-i18n="Files and rules">Files and rules</label>
@@ -244,6 +277,11 @@
             <input id="timeout" type="number" min="1" max="1200" step="1">
           </div>
         </div>
+
+        <label class="check">
+          <input type="checkbox" id="disable-reasoning">
+          <span><strong data-i18n="Turn off model reasoning.">Turn off model reasoning.</strong> <span data-i18n="On by default. Asks the model to skip its thinking so answers are shorter and faster. Turn it off to keep the reasoning; it appears under each chat answer.">On by default. Asks the model to skip its thinking so answers are shorter and faster. Turn it off to keep the reasoning; it appears under each chat answer.</span></span>
+        </label>
 
         <div class="settings-status" id="settings-status"></div>
         <div class="pane-foot">

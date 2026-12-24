@@ -483,6 +483,7 @@ class Project:
             "provider": active,
             "rules_only": bool(stored.get("rules_only", review.get("rules_only", False))),
             "ai_prefill": bool(stored.get("ai_prefill", review.get("ai_prefill", False))),
+            "disable_reasoning": bool(stored.get("disable_reasoning", review.get("disable_reasoning", True))),
             "endpoint": active_provider["endpoint"],
             "model": active_provider["model"],
             "temperature": active_provider["temperature"],
@@ -501,6 +502,7 @@ class Project:
             "timeout": active.get("timeout", 120),
             "rules_only": bool(self.settings.get("rules_only", False)),
             "ai_prefill": bool(self.settings.get("ai_prefill", False)),
+            "disable_reasoning": bool(self.settings.get("disable_reasoning", True)),
             "has_api_key": bool(key),
             "api_key_hint": self._key_hint(key),
             "provider": active["id"],
@@ -560,6 +562,8 @@ class Project:
                 self.settings["rules_only"] = bool(payload["rules_only"])
             if "ai_prefill" in payload:
                 self.settings["ai_prefill"] = bool(payload["ai_prefill"])
+            if "disable_reasoning" in payload:
+                self.settings["disable_reasoning"] = bool(payload["disable_reasoning"])
             self._sync_active_fields()
             _atomic_write(
                 self.settings_path,
@@ -1246,6 +1250,7 @@ class Project:
                     api_key=api_key,
                     temperature=float(self.settings.get("temperature", 0.2)),
                     timeout=float(self.settings.get("timeout", 120)),
+                    disable_reasoning=bool(self.settings.get("disable_reasoning", True)),
                 )
             except openai_compatible.ReviewError as error:
                 raise ApiError(str(error)) from error
@@ -1288,6 +1293,7 @@ class Project:
                     api_key=api_key,
                     temperature=float(self.settings.get("temperature", 0.2)),
                     timeout=float(self.settings.get("timeout", 120)),
+                    disable_reasoning=bool(self.settings.get("disable_reasoning", True)),
                 )
             except openai_compatible.ReviewError as error:
                 raise ApiError(str(error)) from error
@@ -1349,20 +1355,26 @@ class Project:
                     messages.append({"role": role, "content": content[:4000]})
             messages.append({"role": "user", "content": user})
             try:
-                answer = openai_compatible.chat(
+                reply = openai_compatible.chat_reply(
                     endpoint,
                     model,
                     messages,
                     api_key=api_key,
                     temperature=float(self.settings.get("temperature", 0.2)),
                     timeout=float(self.settings.get("timeout", 120)),
+                    max_tokens=2048,
+                    disable_reasoning=bool(self.settings.get("disable_reasoning", True)),
                 )
             except openai_compatible.ReviewError as error:
                 raise ApiError(str(error)) from error
-            answer = (answer or "").strip()
+            answer = (reply.get("content") or "").strip()
+            reasoning = (reply.get("reasoning") or "").strip()
+            if not answer and reasoning:
+                answer = reasoning
+                reasoning = ""
             if not answer:
                 raise ApiError(i18n.t("The model answered with nothing."))
-            return {"ok": True, "model": model, "answer": answer}
+            return {"ok": True, "model": model, "answer": answer, "reasoning": reasoning}
 
     def list_models(self, endpoint: str | None = None, api_key: str | None = None, provider: str | None = None) -> list[str]:
         selected = None
@@ -1461,6 +1473,8 @@ class Project:
         return {
             "ui_language": str(self.config.get("ui", {}).get("language", "en")),
             "ui_languages": configedit.available_ui_languages(),
+            "font_size": int(self.config.get("ui", {}).get("font_size", 15)),
+            "source_language": self.source_language,
             "target_language": self.target_language,
             "target_languages": sorted(languages),
             "localization": rules_stem,
@@ -1469,6 +1483,10 @@ class Project:
             "repo": str(project.get("repo", ".")),
             "source": str(project.get("source", "android/app/src/main/res/values/strings.xml")),
             "target": stored_target,
+            "header": str(project.get("header", "")),
+            "include_vendor": bool(project.get("include_vendor", False)),
+            "exclude_prefixes": list(project.get("exclude_prefixes", ["vendor_"])),
+            "adapter": str(self.config.get("format", {}).get("adapter", "auto")),
         }
 
 
@@ -1539,7 +1557,7 @@ def _prefer_known_source(candidates: list[str], source_raw: str) -> list[str]:
 
 
 
-def locate_files(config_path: Path | str, repo_raw: str, ui_language: str, target_language: str, source_raw: str, target_raw: str, applied_target_language: str, localization: str = "") -> list[dict]:
+def locate_files(config_path: Path | str, repo_raw: str, ui_language: str, target_language: str, source_raw: str, target_raw: str, applied_target_language: str, localization: str = "", source_language: str = "") -> list[dict]:
     """Resolve the files a staged configuration would use, with existence flags.
 
     A dry run of apply_project_config for the settings dialog: it never raises
@@ -1567,7 +1585,7 @@ def locate_files(config_path: Path | str, repo_raw: str, ui_language: str, targe
     repo_dir = _resolve_from(config_dir, repo_raw)
     source_path = _resolve_from(repo_dir, source_raw)
     target_path = _resolve_from(repo_dir, effective_target)
-    source_language = str(parsed.get("project", {}).get("source_language", "en"))
+    source_language = (source_language or "").strip() or str(parsed.get("project", {}).get("source_language", "en"))
 
     discovered: list[str] = []
     found_source = ""
@@ -1606,7 +1624,10 @@ def locate_files(config_path: Path | str, repo_raw: str, ui_language: str, targe
         files[2]["relative"] = found_target
         files[1]["note"] = i18n.t("Found in this folder automatically.")
     elif not files[1]["exists"]:
-        files[1]["note"] = i18n.t("No English file (values/strings.xml or i18n/English.json) was found in this folder. Set the project location to the folder that holds the project.")
+        files[1]["note"] = i18n.t(
+            "No source file (values/strings.xml or i18n/{language}.json) was found in this folder. Set the project location to the folder that holds the project.",
+            language=source_language,
+        )
         for relative in discovered[:20]:
             files.append({"key": "candidate", "path": str(repo_dir / relative), "relative": relative, "exists": True})
     if not files[2]["exists"]:
@@ -1682,6 +1703,41 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
                 )
             )
 
+    source_language = changes.get("source_language")
+    if source_language is not None:
+        source_language = str(source_language).strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", source_language):
+            raise ApiError(i18n.t("Enter a source language code such as en."))
+
+    header = changes.get("header")
+    if header is not None:
+        header = str(header).replace("\r\n", "\n").replace("\r", "\n")
+
+    adapter_raw = changes.get("adapter")
+    if adapter_raw is not None:
+        adapter_raw = str(adapter_raw).strip() or "auto"
+
+    include_vendor = changes.get("include_vendor")
+    if include_vendor is not None:
+        include_vendor = bool(include_vendor)
+
+    exclude_prefixes = changes.get("exclude_prefixes")
+    if exclude_prefixes is not None:
+        if not isinstance(exclude_prefixes, list) or not all(isinstance(item, str) for item in exclude_prefixes):
+            raise ApiError(i18n.t("Excluded prefixes must be a list of text values."))
+        exclude_prefixes = [item.strip() for item in exclude_prefixes if item.strip()]
+
+    font_size = changes.get("font_size")
+    if font_size is not None:
+        if isinstance(font_size, bool):
+            raise ApiError(i18n.t("Text size must be a number between 11 and 24."))
+        try:
+            font_size = int(font_size)
+        except (TypeError, ValueError):
+            raise ApiError(i18n.t("Text size must be a number between 11 and 24.")) from None
+        if not 11 <= font_size <= 24:
+            raise ApiError(i18n.t("Text size must be a number between 11 and 24."))
+
     repo_raw = str(changes.get("repo") if changes.get("repo") is not None else project_section.get("repo", ".")).strip()
     source_raw = str(changes.get("source") if changes.get("source") is not None else stored_source).strip()
     target_raw = str(changes.get("target") if changes.get("target") is not None else new_target_stored).strip()
@@ -1695,7 +1751,11 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
     source_path = _resolve_from(repo_dir, source_raw)
     target_path = _resolve_from(repo_dir, target_raw)
 
-    adapter = load_format(select_adapter(str(parsed.get("format", {}).get("adapter", "auto")), source_path))
+    adapter_name = adapter_raw if adapter_raw is not None else str(parsed.get("format", {}).get("adapter", "auto"))
+    try:
+        adapter = load_format(select_adapter(adapter_name, source_path))
+    except Exception as error:
+        raise ApiError(i18n.t("Unknown format adapter “{name}”: {error}", name=adapter_name, error=error)) from error
     if not source_path.is_file():
         raise ApiError(i18n.t("The source file does not exist: {path}", path=source_path))
     try:
@@ -1708,7 +1768,10 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
         except Exception as error:
             raise ApiError(i18n.t("The target file could not be read: {error}", error=error)) from error
 
-    recognized = {"ui_language", "target_language", "repo", "source", "target", "localization"}
+    recognized = {
+        "ui_language", "target_language", "source_language", "localization", "repo", "source", "target",
+        "header", "include_vendor", "exclude_prefixes", "adapter", "font_size",
+    }
     if not (recognized & set(changes)):
         raise ApiError(i18n.t("Nothing to change in the configuration."))
 
@@ -1733,6 +1796,18 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
         text = configedit.set_toml_value(text, "project", "source", source_raw)
     if target_raw != stored_target:
         text = configedit.set_toml_value(text, "project", "target", target_raw)
+    if source_language is not None and source_language != str(project_section.get("source_language", "en")):
+        text = configedit.set_toml_value(text, "project", "source_language", source_language)
+    if header is not None and header != str(project_section.get("header", "")):
+        text = configedit.set_toml_value(text, "project", "header", header)
+    if include_vendor is not None and include_vendor != bool(project_section.get("include_vendor", False)):
+        text = configedit.set_toml_value(text, "project", "include_vendor", include_vendor)
+    if exclude_prefixes is not None and exclude_prefixes != list(project_section.get("exclude_prefixes", ["vendor_"])):
+        text = configedit.set_toml_value(text, "project", "exclude_prefixes", exclude_prefixes)
+    if adapter_raw is not None and adapter_raw != str(parsed.get("format", {}).get("adapter", "auto")):
+        text = configedit.set_toml_value(text, "format", "adapter", adapter_raw)
+    if font_size is not None and font_size != int(parsed.get("ui", {}).get("font_size", 15)):
+        text = configedit.set_toml_value(text, "ui", "font_size", font_size)
 
     # ------------------------------------------------------------------ decisions that no longer fit
     paths_changed = repo_raw != str(project_section.get("repo", ".")) or source_raw != stored_source or target_raw != stored_target
@@ -1740,7 +1815,7 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
     if previous is not None:
         old_key = previous.state_key
         new_key = _project_key(source_path, target_path)
-        names_differ = new_names != {entry.name for entry in previous.queue}
+        names_differ = new_names != {entry.name for entry in previous.source_entries}
         has_decisions = bool(previous.history) or bool(previous.state.get("status"))
         if names_differ and not paths_changed and has_decisions:
             # Same pair of files, but the source now holds other entries: the
@@ -1772,8 +1847,21 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
                 0o600,
             )
 
+    old_current_name = None
+    if previous is not None and not paths_changed and previous.queue:
+        old_current_name = previous.queue[previous.current_index()].name
+
     configedit.write_config(path, text)
-    return Project(path), archived
+    project = Project(path)
+    if old_current_name is not None:
+        try:
+            index = project._index_of(old_current_name)
+        except ApiError:
+            index = 0
+        if index != int(project.state.get("current", 0)):
+            project.state["current"] = index
+            project._save_state()
+    return project, archived
 
 
 def _resolve_from(base: Path, value: str) -> Path:

@@ -98,6 +98,10 @@ header .spacer { flex: 1; }
 #progress-kept { background: var(--blue); }
 #progress-skipped { background: var(--warn); }
 .progress-label { font-size: 0.8em; color: var(--muted); white-space: nowrap; }
+.progress-label .legend-translated { color: var(--ok); }
+.progress-label .legend-kept { color: var(--blue); }
+.progress-label .legend-skipped { color: var(--warn); }
+.progress-label .legend-sep { color: var(--faint); }
 
 .header-actions { display: flex; align-items: center; gap: 0.35rem; }
 .font-controls { display: flex; align-items: center; gap: 0.15rem; border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.1rem; }
@@ -431,7 +435,8 @@ textarea.translation.changed { border-color: var(--blue); }
 .form-row label { font-size: 0.82em; color: var(--muted); }
 .form-row .help { font-size: 0.78em; color: var(--faint); line-height: 1.4; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
-input[type="text"], input[type="search"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="search"], input[type="password"], input[type="number"], select,
+.modal textarea {
   width: 100%;
   color: var(--text);
   border: 1px solid var(--border);
@@ -440,8 +445,15 @@ input[type="text"], input[type="search"], input[type="password"], input[type="nu
   padding: 0.5rem 0.6rem;
   outline: none;
 }
-input::placeholder { color: var(--faint); opacity: 1; }
-input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.modal textarea {
+  min-height: 5.5rem;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 0.82em;
+  line-height: 1.4;
+}
+input::placeholder, .modal textarea::placeholder { color: var(--faint); opacity: 1; }
+input:focus, select:focus, .modal textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
 .inline { display: flex; gap: 0.45rem; align-items: center; }
 .inline > input, .inline > select { flex: 1; min-width: 0; }
 .check { display: flex; gap: 0.5rem; align-items: flex-start; font-size: 0.88em; line-height: 1.4; }

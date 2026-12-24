@@ -31,6 +31,8 @@ model = ""
 temperature = 0.2
 timeout = 120
 rules_only = false
+# Ask the endpoint to skip model reasoning (reasoning_effort = "none").
+disable_reasoning = true
 
 [ui]
 # The translator's own interface language: static/i18n/<language>.json.

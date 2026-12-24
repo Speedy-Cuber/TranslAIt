@@ -173,14 +173,18 @@ function renderChrome() {
     segment.style.width = `${(count / total) * 100}%`;
     segment.style.minWidth = count > 0 ? "2px" : "0";
   }
-  $("progress-label").textContent =
-    t("{translated} translated · {kept} in English · {skipped} skipped · {pending} left", {
-      translated: progress.translated || 0,
-      kept: progress.kept || 0,
-      skipped: progress.skipped || 0,
-      pending: progress.pending || 0,
-    });
-  $("progress-label").title = t("{done} of {total} entries are decided", { done, total });
+  const progressLabel = $("progress-label");
+  progressLabel.textContent = "";
+  [
+    ["translated", t("{count} translated", { count: progress.translated || 0 })],
+    ["kept", t("{count} in English", { count: progress.kept || 0 })],
+    ["skipped", t("{count} skipped", { count: progress.skipped || 0 })],
+    ["pending", t("{count} left", { count: progress.pending || 0 })],
+  ].forEach(([key, text], index) => {
+    if (index) progressLabel.append(el("span", "legend-sep", " · "));
+    progressLabel.append(el("span", `legend-${key}`, text));
+  });
+  progressLabel.title = t("{done} of {total} entries are decided", { done, total });
   const history = boot.history || {};
   $("undo-btn").disabled = !(history.undo > 0);
   $("redo-btn").disabled = !(history.redo > 0);
@@ -481,7 +485,7 @@ function glossaryProposal(term) {
   return block;
 }
 
-function addMessage({ role = "ai", tag = "", title = "", body = null, notes = [], suggestions = null, glossary = [], raw = "", actions = [] }) {
+function addMessage({ role = "ai", tag = "", title = "", body = null, notes = [], suggestions = null, glossary = [], raw = "", reasoning = "", actions = [] }) {
   const owner = S.entry ? S.entry.name : "";
   const suggestionValues = {};
   const fromNotes = new Set();
@@ -562,6 +566,12 @@ function addMessage({ role = "ai", tag = "", title = "", body = null, notes = []
   }
   if (Array.isArray(glossary) && glossary.length) {
     for (const term of glossary) bodyEl.append(glossaryProposal(term));
+  }
+  if (reasoning) {
+    const details = el("details");
+    details.append(el("summary", "", t("Reasoning")));
+    details.append(el("pre", "", reasoning));
+    bodyEl.append(details);
   }
   if (raw) {
     const details = el("details");
@@ -655,7 +665,7 @@ async function askQuestion() {
   try {
     const data = await api("/api/ask", { name, question, texts: gatherTexts(), history });
     pending.remove();
-    addMessage({ role: "ai", tag: t("Model"), title: data.model || t("model"), body: data.answer });
+    addMessage({ role: "ai", tag: t("Model"), title: data.model || t("model"), body: data.answer, reasoning: data.reasoning || "" });
     S.turns.push({ role: "assistant", content: data.answer });
     if (S.turns.length > 16) S.turns = S.turns.slice(-16);
   } catch (error) {
@@ -1539,10 +1549,16 @@ async function openSettings() {
     S.cfgBaseline = {
       ui_language: cfg.ui_language,
       target_language: cfg.target_language,
+      source_language: cfg.source_language,
       localization: cfg.localization,
       repo: cfg.repo,
       source: cfg.source,
       target: cfg.target,
+      header: cfg.header,
+      include_vendor: !!cfg.include_vendor,
+      exclude_prefixes: cfg.exclude_prefixes || [],
+      adapter: cfg.adapter,
+      font_size: cfg.font_size,
     };
     S.localizations = cfg.localizations || [];
     fillSelect($("ui-language"), cfg.ui_languages, cfg.ui_language, cfg.ui_language);
@@ -1551,6 +1567,20 @@ async function openSettings() {
     $("cfg-repo").value = cfg.repo;
     $("cfg-source").value = cfg.source;
     $("cfg-target").value = cfg.target;
+    $("cfg-source-language").value = cfg.source_language || "";
+    $("cfg-font-size").value = cfg.font_size ?? 15;
+    $("cfg-header").value = cfg.header || "";
+    $("cfg-include-vendor").checked = !!cfg.include_vendor;
+    $("cfg-exclude-prefixes").value = (cfg.exclude_prefixes || []).join(", ");
+    const adapterSelect = $("cfg-adapter");
+    const adapterValue = cfg.adapter || "auto";
+    if (![...adapterSelect.options].some((option) => option.value === adapterValue)) {
+      const option = document.createElement("option");
+      option.value = adapterValue;
+      option.textContent = adapterValue;
+      adapterSelect.append(option);
+    }
+    adapterSelect.value = adapterValue;
   } catch (error) {
     toast(error.message, true);
   }
@@ -1720,6 +1750,7 @@ function applySettings(settings) {
   renderActiveProvider();
   $("rules-only").checked = !!settings.rules_only;
   $("ai-prefill").checked = !!settings.ai_prefill;
+  $("disable-reasoning").checked = settings.disable_reasoning !== false;
   $("ai-model").textContent = settings.rules_only ? t("rules only") : (settings.model || t("no model yet"));
   $("ai-mode").textContent = settings.rules_only ? t("no network") : (settings.endpoint || "");
 }
@@ -1799,12 +1830,27 @@ function collectChanges() {
   if ($("ui-language").value !== (base.ui_language ?? "")) cfgBody.ui_language = $("ui-language").value;
   if ($("target-language").value !== (base.target_language ?? "")) cfgBody.target_language = $("target-language").value;
   if ($("localization").value && $("localization").value !== (base.localization ?? "")) cfgBody.localization = $("localization").value;
+  const sourceLanguage = $("cfg-source-language").value.trim();
+  if (sourceLanguage !== (base.source_language ?? "")) cfgBody.source_language = sourceLanguage;
+  const fontRaw = $("cfg-font-size").value.trim();
+  if (fontRaw !== String(base.font_size ?? 15)) cfgBody.font_size = fontRaw === "" ? "" : Number(fontRaw);
   const repo = $("cfg-repo").value.trim();
   if (repo && repo !== (base.repo ?? "")) cfgBody.repo = repo;
   const source = $("cfg-source").value.trim();
   if (source && source !== (base.source ?? "")) cfgBody.source = source;
   const target = $("cfg-target").value.trim();
   if (target && target !== (base.target ?? "")) cfgBody.target = target;
+  const adapter = $("cfg-adapter").value.trim() || "auto";
+  if (adapter !== (base.adapter ?? "auto")) cfgBody.adapter = adapter;
+  const header = $("cfg-header").value.replace(/\r\n/g, "\n");
+  if (header !== (base.header ?? "")) cfgBody.header = header;
+  const includeVendor = $("cfg-include-vendor").checked;
+  if (includeVendor !== !!base.include_vendor) cfgBody.include_vendor = includeVendor;
+  const prefixes = $("cfg-exclude-prefixes").value
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (JSON.stringify(prefixes) !== JSON.stringify(base.exclude_prefixes || [])) cfgBody.exclude_prefixes = prefixes;
 
   syncProviderDraft();
   const settingsBody = {};
@@ -1847,6 +1893,7 @@ function collectChanges() {
   }
   if ($("rules-only").checked !== !!cur.rules_only) settingsBody.rules_only = $("rules-only").checked;
   if ($("ai-prefill").checked !== !!cur.ai_prefill) settingsBody.ai_prefill = $("ai-prefill").checked;
+  if ($("disable-reasoning").checked !== (cur.disable_reasoning !== false)) settingsBody.disable_reasoning = $("disable-reasoning").checked;
   return { cfgBody, settingsBody };
 }
 
@@ -1886,6 +1933,7 @@ async function locateFiles() {
       source,
       target,
       applied_target_language: (S.cfgBaseline || {}).target_language || "",
+      source_language: $("cfg-source-language").value.trim(),
     });
     renderLocate(data.files || []);
   } catch (error) {
@@ -1917,7 +1965,7 @@ function renderLocate(files) {
     const row = el("div", "locate-row");
     if (file.key === "candidate") {
       row.classList.add("locate-candidate");
-      row.append(el("span", "locate-label", t("English file")));
+      row.append(el("span", "locate-label", t("Source file")));
       row.append(el("span", "locate-path", file.path));
       row.append(el("span", "locate-status", t("use")));
       row.title = t("Use this file");
@@ -1942,7 +1990,7 @@ function renderLocate(files) {
       || !!(filledTarget && $("cfg-target").value !== filledTarget);
     $("cfg-source").value = filledSource;
     if (filledTarget) $("cfg-target").value = filledTarget;
-    if (changed) toast(t("Found the English file in this folder and filled the paths."));
+    if (changed) toast(t("Found the source file in this folder and filled the paths."));
   }
 }
 
@@ -1973,6 +2021,9 @@ async function saveAllSettings() {
     }
     if (bootData) {
       bootData.settings = savedSettings ? savedSettings.settings : S.boot.settings;
+      if (Object.prototype.hasOwnProperty.call(cfgBody, "font_size") && Number.isFinite(Number(bootData.font_size))) {
+        setFont(Number(bootData.font_size));
+      }
       applyConfigResult(bootData);
     } else {
       closeSettings();

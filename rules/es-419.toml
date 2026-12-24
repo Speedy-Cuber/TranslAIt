@@ -19,7 +19,7 @@ inverted_punctuation = true
 
 [notes]
 register = "Latin American Spanish, tú. Address the reader directly; avoid usted and ustedes, and avoid vos."
-word = "PairFree uses 'audífonos' for earbuds and headphones, 'celular' for the phone, 'ajustes' for the app's settings, and 'computadora' for a computer."
+word = "PairFree uses 'audífonos' for earbuds and headphones, 'celular' for the phone, 'configuración' for the app's settings, and 'computadora' for a computer."
 names = "Look names, model names and vendor preset names may stay as they are; do not translate PairFree, Bluetooth, ANC, EQ, firmware, or a product name."
 ui = "Keep labels short. A button or a row title that grows too long is cut off on a phone."
 punctuation = "Questions open with ¿ and exclamations with ¡."
@@ -48,10 +48,10 @@ note = "One of the two; 'audífonos' is the pair."
 
 [[glossary]]
 english = "settings"
-spanish = "ajustes"
-forms = ["ajuste", "ajustes"]
+spanish = "configuración"
+forms = ["configuración", "configuraciones"]
 trigger = '\bsettings\b'
-note = "The app's own settings. Android's system Settings screen is 'Configuración'."
+note = "The app's own settings and Android's system Settings screen."
 
 [[glossary]]
 english = "phone"

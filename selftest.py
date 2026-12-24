@@ -209,9 +209,11 @@ class ProjectTest(unittest.TestCase):
         index, name = self._pending()
         self.project.goto(index=index)
         self.project.settings.update(rules_only=False, endpoint="http://127.0.0.1:9/v1", model="test-model")
-        with mock.patch("core.openai_compatible.chat", return_value="Use cambiar here.") as chat:
+        reply = {"content": "Use cambiar here.", "reasoning": "cambiar fits this context."}
+        with mock.patch("core.openai_compatible.chat_reply", return_value=reply) as chat:
             result = self.project.ask(name, "Which word?", {"": "prueba"})
         self.assertEqual(result["answer"], "Use cambiar here.")
+        self.assertEqual(result["reasoning"], "cambiar fits this context.")
         messages = chat.call_args.args[2]
         self.assertEqual(messages[0]["role"], "system")
         self.assertEqual(messages[-1]["role"], "user")
@@ -219,6 +221,8 @@ class ProjectTest(unittest.TestCase):
         self.assertIn("prueba", messages[-1]["content"])
         self.assertIn("Which word?", messages[-1]["content"])
         self.assertIn("tú", messages[0]["content"])
+        self.assertEqual(2048, chat.call_args.kwargs.get("max_tokens"))
+        self.assertTrue(chat.call_args.kwargs.get("disable_reasoning"))
 
     def test_ask_requires_a_model_and_a_question(self):
         _, name = self._pending()
@@ -509,6 +513,45 @@ class ReviewParseTest(unittest.TestCase):
         self.assertEqual(value["suggestions"], {"one": "Uno", "other": "Otros"})
 
 
+class ChatClientTest(unittest.TestCase):
+    def test_chat_passes_max_tokens_and_returns_content(self):
+        payload = {"choices": [{"message": {"role": "assistant", "content": "Claro."}}]}
+        with mock.patch("review.openai_compatible._request", return_value=payload) as request:
+            answer = openai_compatible.chat(
+                "http://127.0.0.1:1234", "m", [{"role": "user", "content": "hi"}], max_tokens=2048
+            )
+        self.assertEqual("Claro.", answer)
+        self.assertEqual(2048, request.call_args.kwargs["body"]["max_tokens"])
+        self.assertNotIn("reasoning_effort", request.call_args.kwargs["body"])
+
+    def test_chat_reply_can_disable_reasoning(self):
+        payload = {"choices": [{"message": {"role": "assistant", "content": "Claro."}}]}
+        with mock.patch("review.openai_compatible._request", return_value=payload) as request:
+            reply = openai_compatible.chat_reply(
+                "http://127.0.0.1:1234", "m", [{"role": "user", "content": "hi"}], disable_reasoning=True
+            )
+        self.assertEqual({"content": "Claro.", "reasoning": ""}, reply)
+        self.assertEqual("none", request.call_args.kwargs["body"]["reasoning_effort"])
+
+    def test_chat_reply_keeps_reasoning_separate(self):
+        payload = {"choices": [{"message": {"role": "assistant", "content": "Claro.", "reasoning_content": "First, think."}}]}
+        with mock.patch("review.openai_compatible._request", return_value=payload):
+            reply = openai_compatible.chat_reply("http://127.0.0.1:1234", "m", [{"role": "user", "content": "hi"}])
+        self.assertEqual({"content": "Claro.", "reasoning": "First, think."}, reply)
+
+    def test_chat_reply_splits_inline_think_blocks(self):
+        payload = {"choices": [{"message": {"role": "assistant", "content": "<think>Because A.</think>Claro."}}]}
+        with mock.patch("review.openai_compatible._request", return_value=payload):
+            reply = openai_compatible.chat_reply("http://127.0.0.1:1234", "m", [{"role": "user", "content": "hi"}])
+        self.assertEqual({"content": "Claro.", "reasoning": "Because A."}, reply)
+
+    def test_chat_falls_back_to_reasoning_when_content_is_empty(self):
+        payload = {"choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "Shorter: …"}}]}
+        with mock.patch("review.openai_compatible._request", return_value=payload):
+            answer = openai_compatible.chat("http://127.0.0.1:1234", "m", [{"role": "user", "content": "hi"}])
+        self.assertEqual("Shorter: …", answer)
+
+
 class ReviewAITest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -588,6 +631,13 @@ class ReviewAITest(unittest.TestCase):
         self.assertTrue(updated["ai_prefill"])
         reloaded = Project(self.project.config_path)
         self.assertTrue(reloaded.settings_public()["ai_prefill"])
+
+    def test_reasoning_is_off_by_default_and_round_trips(self):
+        self.assertTrue(self.project.settings_public()["disable_reasoning"])
+        updated = self.project.update_settings({"disable_reasoning": False})
+        self.assertFalse(updated["disable_reasoning"])
+        reloaded = Project(self.project.config_path)
+        self.assertFalse(reloaded.settings_public()["disable_reasoning"])
 
     def test_saved_endpoints_keep_their_own_settings_and_keys(self):
         initial = self.project.settings_public()
@@ -779,6 +829,120 @@ class ConfigEditTest(unittest.TestCase):
         updated = configedit.set_toml_value(updated, "extra", "key", 2)
         self.assertIn("[extra]", updated)
         self.assertIn("key = 2", updated)
+        updated = configedit.set_toml_value(updated, "project", "exclude_prefixes", ["vendor_", "debug_"])
+        self.assertEqual(["vendor_", "debug_"], tomllib.loads(updated)["project"]["exclude_prefixes"])
+
+    def test_gui_config_edits_for_entries_format_header_language_and_font(self):
+        from core import apply_project_config
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "repo"
+            (repo / "static/i18n").mkdir(parents=True)
+            en = repo / "static/i18n/en.json"
+            en.write_text(json.dumps({
+                "Save": "Save",
+                "vendor_boost": "Boost",
+                "other_note": "Note",
+            }, indent=2) + "\n", encoding="utf-8")
+            config_path = root / "config.toml"
+            config_path.write_text(
+                "[project]\n"
+                f'repo = "{repo}"\n'
+                'source = "static/i18n/en.json"\n'
+                'target = "static/i18n/es.json"\n'
+                'target_language = "es"\n'
+                "[format]\n"
+                'adapter = "auto"\n'
+                "[paths]\n"
+                f'state = "{root / "state"}"\n'
+                "[rules]\n"
+                f'file = "{TOOL / "rules/es.toml"}"\n',
+                encoding="utf-8",
+            )
+            project = Project(config_path)
+            self.assertEqual(["Save", "other_note"], [entry.name for entry in project.queue])
+
+            project.state["status"]["Save"] = "kept"
+            project.state["current"] = project._index_of("other_note")
+            project.history.append({"name": "Save", "action": "keep"})
+            project._save_state()
+            project._save_history()
+
+            included, archived = apply_project_config(config_path, {"include_vendor": True}, project)
+            self.assertFalse(archived)
+            self.assertEqual(["Save", "vendor_boost", "other_note"], [entry.name for entry in included.queue])
+            self.assertEqual("kept", included.state["status"].get("Save"))
+            self.assertEqual("other_note", included.queue[included.current_index()].name)
+
+            filtered, archived = apply_project_config(
+                config_path,
+                {"include_vendor": False, "exclude_prefixes": ["other_"]},
+                included,
+            )
+            self.assertFalse(archived)
+            self.assertEqual(["Save", "vendor_boost"], [entry.name for entry in filtered.queue])
+            self.assertEqual(["other_"], filtered.config["project"]["exclude_prefixes"])
+            self.assertEqual("kept", filtered.state["status"].get("Save"))
+
+            header = "<!-- custom\n  header -->"
+            changed, archived = apply_project_config(
+                config_path,
+                {
+                    "header": header,
+                    "adapter": "json_catalog",
+                    "source_language": "fr",
+                    "font_size": 18,
+                },
+                filtered,
+            )
+            self.assertFalse(archived)
+            self.assertEqual(header, changed.header)
+            self.assertEqual("json_catalog", changed.config["format"]["adapter"])
+            self.assertEqual("fr", changed.source_language)
+            self.assertEqual("fr", changed.config["project"]["source_language"])
+            self.assertEqual(18, changed.config["ui"]["font_size"])
+            self.assertEqual("kept", changed.state["status"].get("Save"))
+            options = changed.config_options()
+            self.assertEqual(header, options["header"])
+            self.assertEqual("json_catalog", options["adapter"])
+            self.assertEqual("fr", options["source_language"])
+            self.assertEqual(18, options["font_size"])
+            self.assertEqual(["other_"], options["exclude_prefixes"])
+            self.assertFalse(options["include_vendor"])
+
+            with self.assertRaises(ApiError):
+                apply_project_config(config_path, {"adapter": "does_not_exist"}, changed)
+            with self.assertRaises(ApiError):
+                apply_project_config(config_path, {"font_size": 30}, changed)
+            with self.assertRaises(ApiError):
+                apply_project_config(config_path, {"source_language": ""}, changed)
+            self.assertEqual("json_catalog", Project(config_path).config["format"]["adapter"])
+
+    def test_locate_files_uses_the_staged_source_language(self):
+        from core import locate_files
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "repo"
+            (repo / "static/i18n").mkdir(parents=True)
+            (repo / "static/i18n/en.json").write_text('{"Save": "Save"}\n', encoding="utf-8")
+            (repo / "static/i18n/fr.json").write_text('{"Save": "Enregistrer"}\n', encoding="utf-8")
+            config_path = root / "config.toml"
+            config_path.write_text("[project]\nrepo = \".\"\n", encoding="utf-8")
+            files = locate_files(
+                config_path,
+                str(repo),
+                "en",
+                "es",
+                "static/i18n/missing.json",
+                "static/i18n/es.json",
+                "es",
+                source_language="fr",
+            )
+            by_key = {item["key"]: item for item in files}
+            self.assertEqual("static/i18n/fr.json", by_key["source"]["relative"])
+            self.assertEqual("static/i18n/es.json", by_key["target"]["relative"])
 
     def test_switching_projects_keeps_each_ones_decisions(self):
         from core import apply_project_config
