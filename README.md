@@ -26,7 +26,7 @@ time, and keeps a backup and an undo history outside the repository.
 ## Start
 
 ```sh
-cd /home/user/Projects/translait
+cd /path/to/translait
 python3 app.py
 ```
 

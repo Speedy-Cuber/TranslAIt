@@ -1,6 +1,6 @@
 [project]
 # The checkout that holds the language files.
-repo = "/home/user/Projects/pairfree-es/PairFree"
+repo = "../pairfree-es/PairFree"
 source = "android/app/src/main/res/values/strings.xml"
 target = "android/app/src/main/res/values-es/strings.xml"
 source_language = "en"

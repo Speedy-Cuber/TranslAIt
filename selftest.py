@@ -26,8 +26,9 @@ CONFIG = TOOL / "config.toml"
 
 
 def _copy_project(root: Path, full_target: bool = False) -> Path:
-    source = Path("/home/user/Projects/pairfree-es/PairFree/android/app/src/main/res/values/strings.xml")
-    target = Path("/home/user/Projects/pairfree-es/PairFree/android/app/src/main/res/values-es/strings.xml")
+    pairfree = TOOL.parent / "pairfree-es" / "PairFree"
+    source = pairfree / "android/app/src/main/res/values/strings.xml"
+    target = pairfree / "android/app/src/main/res/values-es/strings.xml"
     if not source.exists():
         raise unittest.SkipTest("PairFree's English file is not at the expected path")
     repo = root / "repo"
@@ -44,7 +45,7 @@ def _copy_project(root: Path, full_target: bool = False) -> Path:
             shutil.copy2(candidates[-1], repo / "android/app/src/main/res/values-es/strings.xml")
         else:
             shutil.copy2(target, repo / "android/app/src/main/res/values-es/strings.xml")
-    shutil.copy2(Path("/home/user/Projects/pairfree-es/PairFree/tools/translations.py"), repo / "tools/translations.py")
+    shutil.copy2(pairfree / "tools/translations.py", repo / "tools/translations.py")
     config = root / "config.toml"
     config.write_text(
         "[project]\n"
@@ -796,7 +797,7 @@ class ConfigEditTest(unittest.TestCase):
             (other / "android/app/src/main/res/values").mkdir(parents=True)
             (other / "tools").mkdir()
             shutil.copy2(project.source_path, other / "android/app/src/main/res/values/strings.xml")
-            shutil.copy2(Path("/home/user/Projects/pairfree-es/PairFree/tools/translations.py"), other / "tools" / "translations.py")
+            shutil.copy2(TOOL.parent / "pairfree-es" / "PairFree" / "tools/translations.py", other / "tools" / "translations.py")
 
             new_project, archived = apply_project_config(
                 config_path,
