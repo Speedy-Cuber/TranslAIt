@@ -200,17 +200,17 @@
         <div class="form-row">
           <label for="endpoint" data-i18n="OpenAI-compatible endpoint">OpenAI-compatible endpoint</label>
           <input id="endpoint" type="text" data-i18n-placeholder="http://localhost:1234/v1" placeholder="http://localhost:1234/v1" spellcheck="false">
-          <div class="help"><span data-i18n="LM Studio's local server is normally">LM Studio's local server is normally</span> <code>http://localhost:1234/v1</code><span data-i18n=". The endpoint is called only when you press Review or Test connection.">. The endpoint is called only when you press Review or Test connection.</span></div>
+          <div class="help"><span data-i18n="Any OpenAI-compatible server works; common local endpoints are">Any OpenAI-compatible server works; common local endpoints are</span> <code>http://localhost:1234/v1</code> <span data-i18n="(LM Studio) and">(LM Studio) and</span> <code>http://localhost:11434/v1</code> <span data-i18n="(Ollama). The endpoint is called only when you press Review or Test connection.">(Ollama). The endpoint is called only when you press Review or Test connection.</span></div>
         </div>
 
         <div class="form-row">
           <label for="model" data-i18n="Model">Model</label>
           <div class="inline">
-            <input id="model" type="text" list="model-list" data-i18n-placeholder="the model id, e.g. a loaded LM Studio model" placeholder="the model id, e.g. a loaded LM Studio model" spellcheck="false" autocomplete="off">
+            <input id="model" type="text" list="model-list" data-i18n-placeholder="the model id, e.g. a loaded model" placeholder="the model id, e.g. a loaded model" spellcheck="false" autocomplete="off">
             <datalist id="model-list"></datalist>
             <button class="btn" id="models-btn" data-i18n="Refresh" data-i18n-title="Fetch the model list from the endpoint" title="Fetch the model list from the endpoint">Refresh</button>
           </div>
-          <div class="help" id="models-help" data-i18n="Load a model in LM Studio, then press Refresh.">Load a model in LM Studio, then press Refresh.</div>
+          <div class="help" id="models-help" data-i18n="Load or serve a model, then press Refresh.">Load or serve a model, then press Refresh.</div>
         </div>
 
         <div class="form-row">

@@ -1,15 +1,18 @@
 # TranslAIt
 
-A local web page for translating PairFree's text, with a dictionary/search panel,
-per-entry review and an optional local model (LM Studio and any other
-OpenAI-compatible server). It writes the Android `values-<language>/strings.xml`
-file directly, one entry at a time, and keeps a backup and an undo history outside
-the repository.
+A local web page for translating an app's text files, with a dictionary/search
+panel, per-entry review and an optional AI model served by any OpenAI-compatible
+API (LM Studio, Ollama, vLLM, llama.cpp, …). It writes Android
+`values-<language>/strings.xml` files or JSON catalogs directly, one entry at a
+time, and keeps a backup and an undo history outside the repository.
 
-Formerly called pairfree-translate; its folder is now `translait`.
+## Screenshots
 
-Nothing here is part of PairFree. The tool lives beside the checkout and never
-touches PairFree's code.
+![TranslAIt workspace](docs/screenshots/workspace.jpg)
+
+![Settings — General](docs/screenshots/settings-general.jpg)
+
+![Settings — Model](docs/screenshots/settings-model.jpg)
 
 ## Why a web page
 
@@ -23,8 +26,8 @@ JavaScript with no CDN, no fonts and no telemetry: the server binds to
 - Python 3.11 or newer (the standard library only; no packages to install).
 - A PairFree checkout with `tools/translations.py`, so the tool can run the same
   checker the repository uses.
-- Optional: LM Studio (or Ollama, vLLM, llama.cpp, …) listening on an
-  OpenAI-compatible `/v1` endpoint.
+- Optional: an AI server listening on an OpenAI-compatible `/v1` endpoint, such
+  as LM Studio, Ollama, vLLM or llama.cpp.
 
 ## Start
 
@@ -37,11 +40,12 @@ It prints the address (normally <http://127.0.0.1:8765/>) and opens it. Use
 `--no-browser` to stop it opening a window, `--port 9000` for another port, or
 `--config other.toml` for another project.
 
-The first time, check **Settings**: the endpoint is
-`http://localhost:1234/v1` for LM Studio's local server. Press **Refresh** to list
-the loaded models and pick one. **Test connection** checks it. The model is only
-called when you press **Review with AI**, send a question in the chat, or open an
-entry while **AI pre-fill** (General tab) is on.
+The first time, check **Settings**: enter the endpoint of your OpenAI-compatible
+server, for example `http://localhost:1234/v1` (LM Studio) or
+`http://localhost:11434/v1` (Ollama). Press **Refresh** to list the available
+models and pick one. **Test connection** checks it. The model is only called when
+you press **Review with AI**, send a question in the chat, or open an entry while
+**AI pre-fill** (General tab) is on.
 
 Settings has three tabs, and nothing is applied until you press **Save settings**
 next to **Cancel**: change fields in different tabs and one press commits them
@@ -274,11 +278,12 @@ sent anywhere else and is not shown again after saving.
 
 ## Troubleshooting
 
-- **"Could not reach … Is the server running?"** Start LM Studio's local server
-  (Developer → Local Server) and load a model. The default endpoint is
-  `http://localhost:1234/v1`; Ollama is `http://localhost:11434/v1`.
-- **"The server listed no models."** Load a model in LM Studio, then press
-  Refresh.
+- **"Could not reach … Is the server running?"** Start your OpenAI-compatible
+  server and load or serve a model. Typical endpoints are
+  `http://localhost:1234/v1` (LM Studio, Developer → Local Server) and
+  `http://localhost:11434/v1` (Ollama).
+- **"The server listed no models."** Load or serve a model on your server, then
+  press Refresh.
 - **The model answers slowly.** Raise the timeout in Settings (default 120 s).
 - **The repository checker reports problems.** They are shown as a notification and
   in the entry. Fix them in the target file (or use Reload after editing it by hand)

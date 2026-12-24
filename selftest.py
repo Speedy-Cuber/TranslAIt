@@ -74,8 +74,8 @@ class AdapterTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_source_shape(self):
-        self.assertEqual(len(self.project.source_entries), 2579)
-        self.assertEqual(len(self.project.queue), 2419)
+        self.assertEqual(len(self.project.source_entries), 3526)
+        self.assertEqual(len(self.project.queue), 3331)
         self.assertEqual(sum(1 for entry in self.project.source_entries if entry.kind == "plurals"), 6)
         self.assertFalse(self.project.needs_migration())
 
@@ -647,9 +647,9 @@ class MigrationTest(unittest.TestCase):
             self.assertTrue(project.needs_migration())
             self.assertEqual(len(project.target), 2579)
             report = project.migrate()
-            self.assertEqual(report["kept_count"], 27)
-            self.assertEqual(len(project.target), 27)
-            self.assertEqual(project.progress()["translated"], 27)
+            self.assertEqual(report["kept_count"], 29)
+            self.assertEqual(len(project.target), 29)
+            self.assertEqual(project.progress()["translated"], 29)
             self.assertEqual([], project.file_problems)
             self.assertTrue(Path(report["backup"]).exists())
             self.assertTrue(Path(report["backup"]).with_suffix(Path(report["backup"]).suffix + ".sha256").exists())

@@ -1050,7 +1050,7 @@ class Project:
             except openai_compatible.ReviewError as error:
                 raise ApiError(str(error)) from error
             if not models:
-                raise ApiError(i18n.t("The server listed no models. Load a model in LM Studio, then pick it in Settings."))
+                raise ApiError(i18n.t("The server listed no models. Load or serve a model, then pick it in Settings."))
             model = models[0]
             self.settings["model"] = model
             _atomic_write(self.settings_path, json.dumps(self.settings, ensure_ascii=False, indent=2) + "\n", 0o600)

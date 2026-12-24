@@ -1301,7 +1301,7 @@ async function runCheck(useAi, quiet = false) {
     if (useAi) {
       if (answer.ai_error) {
         notify(
-          t("The local model did not answer. {error} Is LM Studio running with a model loaded? Check Settings.", { error: answer.ai_error }),
+          t("The model did not answer. {error} Is your AI server running with a model available? Check Settings.", { error: answer.ai_error }),
           "error",
           { sticky: true, key: "model-error" }
         );
@@ -1605,7 +1605,7 @@ async function refreshModels() {
     }
     if (!data.models || !data.models.length) {
       status.className = "settings-status error";
-      status.textContent = t("The server listed no models. Load a model in LM Studio and press Refresh again.");
+      status.textContent = t("The server listed no models. Load or serve a model, then press Refresh again.");
       return;
     }
     if (!$("model").value) $("model").value = data.models[0];
