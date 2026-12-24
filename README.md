@@ -6,14 +6,6 @@ API (LM Studio, Ollama, vLLM, llama.cpp, …). It writes Android
 `values-<language>/strings.xml` files or JSON catalogs directly, one entry at a
 time, and keeps a backup and an undo history outside the repository.
 
-## Screenshots
-
-![TranslAIt workspace](docs/screenshots/workspace.jpg)
-
-![Settings — General](docs/screenshots/settings-general.jpg)
-
-![Settings — Model](docs/screenshots/settings-model.jpg)
-
 ## Requirements
 
 - Python 3.11 or newer (the standard library only; no packages to install).
@@ -34,37 +26,54 @@ It prints the address (normally <http://127.0.0.1:8765/>) and opens it. Use
 `--no-browser` to stop it opening a window, `--port 9000` for another port, or
 `--config other.toml` for another project.
 
-The first time, check **Settings**: enter the endpoint of your OpenAI-compatible
-server, for example `http://localhost:1234/v1` (LM Studio) or
-`http://localhost:11434/v1` (Ollama). Press **Refresh** to list the available
-models and pick one. **Test connection** checks it. The model is only called when
-you press **Review with AI**, send a question in the chat, or open an entry while
-**AI pre-fill** (General tab) is on.
+![TranslAIt workspace](docs/screenshots/workspace.jpg)
 
-Settings has three tabs, and nothing is applied until you press **Save settings**
-next to **Cancel**: change fields in different tabs and one press commits them
-all at once. The language, repository, source and target changes edit
-`config.toml` in place, keeping its comments; the rest goes to
-`state/settings.json`. **General** picks the interface language — options are
-shown by name, e.g. English — the target language, and the localization (the
-regional variant: its rules file supplies the glossary and checks, and the target
-file stays where it is), holds the repository folder with a **Browse…** button that opens
-your file manager's folder picker, and **Locate files**, which scans that folder only
-for an English `values/strings.xml` or `i18n/en.json`, lists every one it finds, and fills the source and
-target paths when there is a single match or when one matches the source already set.
-Two switches sit beside these: **AI pre-fill** — when it is
-on, opening an empty entry asks the agent for a draft you can approve; text you
-have typed is never replaced — and **Rules only**, which never sends an entry to
-the endpoint. **File** switches which source and target files you work from;
-each source/target pair keeps its own decisions and undo history, so switching
-back restores them (a changed entry set in the same files is copied to
-`state/backup` first). **Model** keeps a list of saved endpoints: pick one from
-the drop-down at the top to switch providers quickly, and the fields below show
-that endpoint's name, address, model, key, temperature and timeout. **Add** creates
-another saved endpoint and **Delete** removes the chosen one; edits to all of them
-are kept when you press **Save settings**. The endpoint chosen there is the one
-used for reviews, chat and AI pre-fill, and the first one starts from the
-`[review]` section of `config.toml`.
+Settings has three tabs — **General**, **File** and **Model** — and nothing is
+applied until you press **Save settings** next to **Cancel**. You can change
+fields in different tabs and commit them together.
+
+### Set up the endpoint
+
+Open **Settings → Model**. Any OpenAI-compatible server works; enter its endpoint,
+for example `http://localhost:1234/v1` (LM Studio) or
+`http://localhost:11434/v1` (Ollama). Press **Refresh** to list the available
+models and pick one, or type the model id yourself. **Test connection** checks
+the server. The endpoint is only called when you press **Review with AI**, send
+a question in the chat, **Refresh** or **Test connection**, or open an entry
+while **AI pre-fill** is on.
+
+![Settings — Model](docs/screenshots/settings-model.jpg)
+
+The drop-down at the top keeps saved endpoints. Pick one to switch providers;
+the fields below show its name, address, model, key, temperature and timeout.
+**Add** creates another saved endpoint and **Delete** removes the chosen one.
+Edits to all of them are kept when you press **Save settings**. The chosen
+endpoint is used for reviews, chat and AI pre-fill, and the first one starts
+from the `[review]` section of `config.toml`.
+
+### Set up the files
+
+Open **Settings → General** to choose what the tool reads and writes:
+
+- **Interface language** changes this tool's own buttons and messages.
+- **Target language** sets what the entries are translated into. **Localization**
+  selects a regional variant; its rules file supplies the glossary and checks,
+  while the target file stays in its folder.
+- **Repository folder** is the project checkout that holds your text files. Use
+  **Browse…** to pick it, then **Locate files** to scan that folder for an English
+  `values/strings.xml` or `i18n/en.json` and fill the source and target paths.
+- **AI pre-fill** drafts translations for empty entries when you open them; text
+  you have typed is never replaced.
+- **Rules only** keeps local checks working but never sends an entry to the
+  endpoint.
+
+**File** switches which source and target files you work from. Each pair keeps
+its own decisions and undo history, so switching back restores them; before a
+changed entry set replaces the old one, it is copied to `state/backup/`.
+Changes to the language, repository, source and target edit `config.toml` in
+place, keeping its comments; the rest goes to `state/settings.json`.
+
+![Settings — General](docs/screenshots/settings-general.jpg)
 
 ## What it edits
 
