@@ -588,6 +588,109 @@ class ReviewAITest(unittest.TestCase):
         reloaded = Project(self.project.config_path)
         self.assertTrue(reloaded.settings_public()["ai_prefill"])
 
+    def test_saved_endpoints_keep_their_own_settings_and_keys(self):
+        initial = self.project.settings_public()
+        self.assertEqual(1, len(initial["providers"]))
+        first = initial["providers"][0]
+        saved = self.project.update_settings({
+            "providers": [
+                {
+                    "id": first["id"],
+                    "name": "Local A",
+                    "endpoint": "http://localhost:1234/v1",
+                    "model": "model-a",
+                    "temperature": 0.3,
+                    "timeout": 90,
+                    "api_key": "secret-a",
+                },
+                {
+                    "id": "second",
+                    "name": "Local B",
+                    "endpoint": "http://localhost:11434/v1",
+                    "model": "model-b",
+                    "temperature": 0.7,
+                    "timeout": 240,
+                    "api_key": "secret-b",
+                },
+            ],
+            "provider": "second",
+        })
+        self.assertEqual("second", saved["provider"])
+        self.assertEqual("http://localhost:11434/v1", saved["endpoint"])
+        self.assertEqual("model-b", saved["model"])
+        self.assertEqual(0.7, saved["temperature"])
+        self.assertEqual(240, saved["timeout"])
+        self.assertTrue(saved["has_api_key"])
+        self.assertEqual(2, len(saved["providers"]))
+        self.assertNotIn("secret-a", json.dumps(saved))
+        self.assertNotIn("secret-b", json.dumps(saved))
+        self.assertNotIn('"api_key":', json.dumps(saved["providers"]))
+
+        switched = self.project.update_settings({"provider": first["id"]})
+        self.assertEqual("http://localhost:1234/v1", switched["endpoint"])
+        self.assertEqual("model-a", switched["model"])
+        self.assertEqual(0.3, switched["temperature"])
+        self.assertEqual(90, switched["timeout"])
+        self.assertEqual("secret-a", self.project.settings["api_key"])
+
+        # Editing one provider without sending its key keeps the stored key.
+        renamed = self.project.update_settings({"providers": [
+            {
+                "id": first["id"],
+                "name": "Renamed",
+                "endpoint": "http://localhost:1234/v1",
+                "model": "model-a2",
+                "temperature": 0.3,
+                "timeout": 90,
+            },
+            {
+                "id": "second",
+                "name": "Local B",
+                "endpoint": "http://localhost:11434/v1",
+                "model": "model-b",
+                "temperature": 0.7,
+                "timeout": 240,
+                "clear_api_key": True,
+            },
+        ]})
+        self.assertEqual("model-a2", renamed["model"])
+        providers = {provider["id"]: provider for provider in renamed["providers"]}
+        self.assertTrue(providers[first["id"]]["has_api_key"])
+        self.assertEqual("Renamed", providers[first["id"]]["name"])
+        self.assertFalse(providers["second"]["has_api_key"])
+        self.assertEqual("secret-a", self.project.settings["api_key"])
+
+        reloaded = Project(self.project.config_path)
+        self.assertEqual("Renamed", reloaded.settings_public()["providers"][0]["name"])
+        self.assertEqual("model-a2", reloaded.settings_public()["model"])
+        self.assertEqual("secret-a", reloaded.settings["api_key"])
+        self.assertEqual("", next(p["api_key"] for p in reloaded.settings["providers"] if p["id"] == "second"))
+
+    def test_model_list_uses_the_selected_saved_endpoint_key(self):
+        self.project.update_settings({"providers": [
+            {
+                "id": "a",
+                "name": "A",
+                "endpoint": "http://localhost:1111/v1",
+                "model": "a",
+                "api_key": "key-a",
+            },
+            {
+                "id": "b",
+                "name": "B",
+                "endpoint": "http://localhost:2222/v1",
+                "model": "b",
+                "api_key": "key-b",
+            },
+        ], "provider": "a"})
+        with mock.patch("core.openai_compatible.list_models", return_value=["m1"]) as listing:
+            self.project.list_models("http://localhost:2222/v1", None, "b")
+            self.assertEqual("http://localhost:2222/v1", listing.call_args.args[0])
+            self.assertEqual("key-b", listing.call_args.args[1])
+            self.project.test_connection({"endpoint": "http://localhost:3333/v1", "provider": "new-unsaved"})
+            self.assertEqual("http://localhost:3333/v1", listing.call_args.args[0])
+            self.assertEqual("", listing.call_args.args[1])
+
 
 class PickFolderTest(unittest.TestCase):
     def test_pick_folder_uses_the_first_available_helper(self):

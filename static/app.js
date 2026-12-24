@@ -8,6 +8,10 @@ const S = {
   entryValues: {},
   lastEntryName: null,
   settings: null,
+  providerDrafts: [],
+  activeProviderId: null,
+  providerBaseline: [],
+  providerBaselineActive: "",
   rules: null,
   lastSuggestion: null,
   busy: false,
@@ -1565,18 +1569,157 @@ async function openSettings() {
   $("endpoint").focus();
 }
 
+function providerLabel(provider) {
+  const name = (provider.name || "").trim();
+  const endpoint = (provider.endpoint || "").trim();
+  if (name && endpoint && name !== endpoint) return `${name} — ${endpoint}`;
+  return name || endpoint || provider.id;
+}
+
+function updateKeyHelp(provider) {
+  $("key-help").textContent = provider.has_api_key
+    ? t("A key is stored locally ({hint}). Leave the box blank to keep it.", { hint: provider.api_key_hint || t("set") })
+    : t("Only needed if your server asks for one. Stored locally in the state folder.");
+}
+
+function renderProviderSelect() {
+  const select = $("provider-select");
+  select.textContent = "";
+  for (const provider of S.providerDrafts) {
+    const option = document.createElement("option");
+    option.value = provider.id;
+    option.textContent = providerLabel(provider);
+    if (provider.id === S.activeProviderId) option.selected = true;
+    select.append(option);
+  }
+  $("provider-delete").disabled = S.providerDrafts.length <= 1;
+}
+
+function renderActiveProvider() {
+  const draft = S.providerDrafts.find((provider) => provider.id === S.activeProviderId);
+  if (!draft) return;
+  $("provider-name").value = draft.name || "";
+  $("endpoint").value = draft.endpoint || "";
+  $("model").value = draft.model || "";
+  $("temperature").value = draft.temperature ?? 0.2;
+  $("timeout").value = draft.timeout ?? 120;
+  $("api-key").value = draft.api_key || "";
+  $("clear-key").checked = !!draft.clear_api_key;
+  updateKeyHelp(draft);
+  $("model-list").innerHTML = "";
+}
+
+function syncProviderDraft() {
+  const draft = S.providerDrafts.find((provider) => provider.id === S.activeProviderId);
+  if (!draft) return;
+  draft.name = $("provider-name").value.trim();
+  draft.endpoint = $("endpoint").value.trim();
+  draft.model = $("model").value.trim();
+  const temperature = Number($("temperature").value);
+  if (Number.isFinite(temperature)) draft.temperature = temperature;
+  const timeout = Number($("timeout").value);
+  if (Number.isFinite(timeout)) draft.timeout = timeout;
+  draft.api_key = ($("api-key").value || "").trim();
+  draft.clear_api_key = $("clear-key").checked;
+  refreshActiveProviderOption();
+}
+
+function refreshActiveProviderOption() {
+  const name = $("provider-name").value.trim();
+  const endpoint = $("endpoint").value.trim();
+  for (const option of $("provider-select").options) {
+    if (option.value === S.activeProviderId) {
+      option.textContent = providerLabel({ id: S.activeProviderId, name, endpoint });
+    }
+  }
+}
+
+function selectProvider(id) {
+  if (!S.providerDrafts.some((provider) => provider.id === id)) return;
+  syncProviderDraft();
+  S.activeProviderId = id;
+  renderProviderSelect();
+  renderActiveProvider();
+  $("settings-status").textContent = "";
+  $("settings-status").className = "settings-status";
+}
+
+function addProvider() {
+  syncProviderDraft();
+  const current = S.providerDrafts.find((provider) => provider.id === S.activeProviderId) || {};
+  const draft = {
+    id: `new-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: t("New endpoint"),
+    endpoint: "",
+    model: "",
+    temperature: Number(current.temperature ?? 0.2),
+    timeout: Number(current.timeout ?? 120),
+    has_api_key: false,
+    api_key_hint: "",
+    api_key: "",
+    clear_api_key: false,
+  };
+  S.providerDrafts.push(draft);
+  S.activeProviderId = draft.id;
+  renderProviderSelect();
+  renderActiveProvider();
+  $("endpoint").focus();
+}
+
+function deleteProvider() {
+  if (S.providerDrafts.length <= 1) return;
+  const index = S.providerDrafts.findIndex((provider) => provider.id === S.activeProviderId);
+  if (index < 0) return;
+  S.providerDrafts.splice(index, 1);
+  const next = S.providerDrafts[Math.max(0, index - 1)] || S.providerDrafts[0];
+  S.activeProviderId = next.id;
+  renderProviderSelect();
+  renderActiveProvider();
+}
+
 function applySettings(settings) {
   S.settings = settings;
-  $("endpoint").value = settings.endpoint || "";
-  const model = $("model");
-  model.value = settings.model || "";
-  $("temperature").value = settings.temperature ?? 0.2;
-  $("timeout").value = settings.timeout ?? 120;
+  const rawProviders = Array.isArray(settings.providers) && settings.providers.length
+    ? settings.providers
+    : [{
+      id: settings.provider || "default",
+      name: "",
+      endpoint: settings.endpoint || "",
+      model: settings.model || "",
+      temperature: settings.temperature ?? 0.2,
+      timeout: settings.timeout ?? 120,
+      has_api_key: !!settings.has_api_key,
+      api_key_hint: settings.api_key_hint || "",
+    }];
+  S.providerDrafts = rawProviders.map((provider) => ({
+    id: provider.id,
+    name: provider.name || "",
+    endpoint: provider.endpoint || "",
+    model: provider.model || "",
+    temperature: Number(provider.temperature ?? 0.2),
+    timeout: Number(provider.timeout ?? 120),
+    has_api_key: !!provider.has_api_key,
+    api_key_hint: provider.api_key_hint || "",
+    api_key: "",
+    clear_api_key: false,
+  }));
+  S.activeProviderId = settings.provider && S.providerDrafts.some((provider) => provider.id === settings.provider)
+    ? settings.provider
+    : S.providerDrafts[0].id;
+  S.providerBaseline = S.providerDrafts.map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    endpoint: provider.endpoint,
+    model: provider.model,
+    temperature: Number(provider.temperature),
+    timeout: Number(provider.timeout),
+    has_api_key: provider.has_api_key,
+  }));
+  S.providerBaselineActive = S.activeProviderId;
+  renderProviderSelect();
+  renderActiveProvider();
   $("rules-only").checked = !!settings.rules_only;
   $("ai-prefill").checked = !!settings.ai_prefill;
-  $("key-help").textContent = settings.has_api_key
-    ? t("A key is stored locally ({hint}). Leave the box blank to keep it.", { hint: settings.api_key_hint || t("set") })
-    : t("Only needed if your server asks for one. Stored locally in the state folder.");
   $("ai-model").textContent = settings.rules_only ? t("rules only") : (settings.model || t("no model yet"));
   $("ai-mode").textContent = settings.rules_only ? t("no network") : (settings.endpoint || "");
 }
@@ -1594,6 +1737,7 @@ async function refreshModels() {
   try {
     const data = await api("/api/models", {
       endpoint: $("endpoint").value.trim(),
+      provider: S.activeProviderId,
       ...(($("api-key").value || "").trim() ? { api_key: $("api-key").value.trim() } : {}),
     });
     const list = $("model-list");
@@ -1626,6 +1770,7 @@ async function testConnection() {
   try {
     const data = await api("/api/test", {
       endpoint: $("endpoint").value.trim(),
+      provider: S.activeProviderId,
       ...(($("api-key").value || "").trim() ? { api_key: $("api-key").value.trim() } : {}),
     });
     status.className = "settings-status ok";
@@ -1661,20 +1806,47 @@ function collectChanges() {
   const target = $("cfg-target").value.trim();
   if (target && target !== (base.target ?? "")) cfgBody.target = target;
 
+  syncProviderDraft();
   const settingsBody = {};
   const cur = S.settings || {};
-  const endpoint = $("endpoint").value.trim();
-  if (endpoint !== (cur.endpoint ?? "")) settingsBody.endpoint = endpoint;
-  const model = $("model").value.trim();
-  if (model !== (cur.model ?? "")) settingsBody.model = model;
-  const temperature = Number($("temperature").value);
-  if (Number.isFinite(temperature) && temperature !== Number(cur.temperature)) settingsBody.temperature = temperature;
-  const timeout = Number($("timeout").value);
-  if (Number.isFinite(timeout) && timeout !== Number(cur.timeout)) settingsBody.timeout = timeout;
+  const shape = (provider) => JSON.stringify({
+    id: provider.id,
+    name: provider.name,
+    endpoint: provider.endpoint,
+    model: provider.model,
+    temperature: Number(provider.temperature),
+    timeout: Number(provider.timeout),
+  });
+  const baseline = S.providerBaseline || [];
+  let providersChanged = S.providerDrafts.length !== baseline.length;
+  if (!providersChanged) {
+    providersChanged = S.providerDrafts.some((provider, index) => {
+      const base = baseline[index];
+      return shape(provider) !== shape(base)
+        || !!(provider.api_key || "").trim()
+        || (!!provider.clear_api_key && !!base.has_api_key);
+    });
+  }
+  if (providersChanged) {
+    settingsBody.providers = S.providerDrafts.map((provider) => {
+      const item = {
+        id: provider.id,
+        name: (provider.name || "").trim(),
+        endpoint: (provider.endpoint || "").trim(),
+        model: (provider.model || "").trim(),
+        temperature: Number(provider.temperature),
+        timeout: Number(provider.timeout),
+      };
+      if (provider.clear_api_key) item.clear_api_key = true;
+      else if ((provider.api_key || "").trim()) item.api_key = provider.api_key.trim();
+      return item;
+    });
+    settingsBody.provider = S.activeProviderId;
+  } else if (S.activeProviderId !== S.providerBaselineActive) {
+    settingsBody.provider = S.activeProviderId;
+  }
   if ($("rules-only").checked !== !!cur.rules_only) settingsBody.rules_only = $("rules-only").checked;
   if ($("ai-prefill").checked !== !!cur.ai_prefill) settingsBody.ai_prefill = $("ai-prefill").checked;
-  if ($("clear-key").checked) settingsBody.clear_api_key = true;
-  else if (($("api-key").value || "").trim()) settingsBody.api_key = $("api-key").value.trim();
   return { cfgBody, settingsBody };
 }
 
@@ -2010,6 +2182,17 @@ function wire() {
   }
   $("repo-browse").addEventListener("click", browseRepo);
   $("locate-files").addEventListener("click", locateFiles);
+  $("provider-select").addEventListener("change", () => selectProvider($("provider-select").value));
+  $("provider-add").addEventListener("click", addProvider);
+  $("provider-delete").addEventListener("click", deleteProvider);
+  $("provider-name").addEventListener("input", refreshActiveProviderOption);
+  $("endpoint").addEventListener("input", refreshActiveProviderOption);
+  $("api-key").addEventListener("input", () => {
+    if ($("api-key").value.trim()) $("clear-key").checked = false;
+  });
+  $("clear-key").addEventListener("change", () => {
+    if ($("clear-key").checked) $("api-key").value = "";
+  });
   $("models-btn").addEventListener("click", refreshModels);
   $("test-btn").addEventListener("click", testConnection);
   $("reload-btn").addEventListener("click", reloadFile);

@@ -340,61 +340,227 @@ class Project:
         text = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in self.history)
         _atomic_write(self.history_path, text, 0o600)
 
+    @staticmethod
+    def _endpoint_label(endpoint: str) -> str:
+        label = re.sub(r"^https?://", "", str(endpoint or "").strip()).rstrip("/")
+        if label.endswith("/v1"):
+            label = label[:-3]
+        return label or "Default"
+
+    @staticmethod
+    def _key_hint(key: str) -> str:
+        key = str(key or "")
+        return (key[:3] + "…" + key[-3:]) if len(key) > 8 else ("set" if key else "")
+
+    @staticmethod
+    def _provider_id(raw: object, used: set[str]) -> str:
+        candidate = str(raw or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", candidate) and candidate not in used:
+            return candidate
+        index = 1
+        while f"provider-{index}" in used:
+            index += 1
+        return f"provider-{index}"
+
+    def _clean_temperature(self, value: object, fallback: float) -> float:
+        try:
+            return max(0.0, min(2.0, float(value)))
+        except (TypeError, ValueError):
+            raise ApiError(i18n.t("Temperature must be a number between 0 and 2.")) from None
+
+    def _clean_timeout(self, value: object, fallback: float) -> float:
+        try:
+            return max(1.0, min(1200.0, float(value)))
+        except (TypeError, ValueError):
+            raise ApiError(i18n.t("Timeout must be a number of seconds.")) from None
+
+    def _make_provider(self, item: dict, existing: dict | None = None, used: set[str] | None = None) -> dict:
+        existing = existing or {}
+        used = used if used is not None else set()
+        pid = self._provider_id(item.get("id") or existing.get("id"), used)
+        used.add(pid)
+        endpoint = str(item.get("endpoint", existing.get("endpoint", ""))).strip()
+        model = str(item.get("model", existing.get("model", ""))).strip()
+        name = str(item.get("name", existing.get("name", ""))).strip() or self._endpoint_label(endpoint)
+        temperature = self._clean_temperature(
+            item["temperature"] if "temperature" in item else existing.get("temperature", 0.2),
+            float(existing.get("temperature", 0.2)),
+        )
+        timeout = self._clean_timeout(
+            item["timeout"] if "timeout" in item else existing.get("timeout", 120),
+            float(existing.get("timeout", 120)),
+        )
+        key = str(existing.get("api_key", ""))
+        if item.get("clear_api_key"):
+            key = ""
+        elif item.get("api_key"):
+            key = str(item["api_key"])
+        return {
+            "id": pid,
+            "name": name,
+            "endpoint": endpoint,
+            "model": model,
+            "temperature": temperature,
+            "timeout": timeout,
+            "api_key": key,
+        }
+
+    def _active_provider(self) -> dict:
+        providers = self.settings.setdefault("providers", [])
+        active = str(self.settings.get("provider") or "")
+        for provider in providers:
+            if provider.get("id") == active:
+                return provider
+        if not providers:
+            provider = self._make_provider({
+                "endpoint": self.settings.get("endpoint", ""),
+                "model": self.settings.get("model", ""),
+                "temperature": self.settings.get("temperature", 0.2),
+                "timeout": self.settings.get("timeout", 120),
+                "api_key": self.settings.get("api_key", ""),
+            })
+            providers.append(provider)
+        self.settings["provider"] = providers[0]["id"]
+        return providers[0]
+
+    def _sync_active_fields(self) -> None:
+        provider = self._active_provider()
+        for key in ("endpoint", "model", "temperature", "timeout", "api_key"):
+            self.settings[key] = provider.get(key, self.settings.get(key))
+
+    def _provider_public(self, provider: dict) -> dict:
+        key = str(provider.get("api_key", ""))
+        return {
+            "id": provider["id"],
+            "name": provider.get("name", ""),
+            "endpoint": provider.get("endpoint", ""),
+            "model": provider.get("model", ""),
+            "temperature": provider.get("temperature", 0.2),
+            "timeout": provider.get("timeout", 120),
+            "has_api_key": bool(key),
+            "api_key_hint": self._key_hint(key),
+        }
+
     def _load_settings(self) -> dict:
         review = self.config.get("review", {})
-        defaults = {
-            "endpoint": review.get("endpoint", "http://localhost:1234/v1"),
-            "model": review.get("model", ""),
-            "temperature": float(review.get("temperature", 0.2)),
-            "timeout": float(review.get("timeout", 120)),
-            "rules_only": bool(review.get("rules_only", False)),
-            "ai_prefill": bool(review.get("ai_prefill", False)),
-            "api_key": review.get("api_key", ""),
-        }
         stored = _read_json(self.settings_path, {})
-        if isinstance(stored, dict):
-            defaults.update({key: stored[key] for key in defaults if key in stored})
-        return defaults
+        stored = stored if isinstance(stored, dict) else {}
+        endpoint = str(stored.get("endpoint", review.get("endpoint", "http://localhost:1234/v1")))
+        model = str(stored.get("model", review.get("model", "")))
+        temperature = float(stored.get("temperature", review.get("temperature", 0.2)))
+        timeout = float(stored.get("timeout", review.get("timeout", 120)))
+        api_key = str(stored.get("api_key", review.get("api_key", "")))
+        providers: list[dict] = []
+        raw_providers = stored.get("providers")
+        if isinstance(raw_providers, list):
+            used: set[str] = set()
+            for item in raw_providers:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    providers.append(self._make_provider(item, used=used))
+                except ApiError:
+                    fallback = dict(item)
+                    fallback["temperature"] = 0.2
+                    fallback["timeout"] = 120
+                    providers.append(self._make_provider(fallback, used=used))
+        if not providers:
+            providers = [self._make_provider({
+                "id": "default",
+                "name": self._endpoint_label(endpoint),
+                "endpoint": endpoint,
+                "model": model,
+                "temperature": temperature,
+                "timeout": timeout,
+                "api_key": api_key,
+            })]
+        active = str(stored.get("provider") or "")
+        if active not in {provider["id"] for provider in providers}:
+            active = providers[0]["id"]
+        active_provider = next(provider for provider in providers if provider["id"] == active)
+        settings = {
+            "providers": providers,
+            "provider": active,
+            "rules_only": bool(stored.get("rules_only", review.get("rules_only", False))),
+            "ai_prefill": bool(stored.get("ai_prefill", review.get("ai_prefill", False))),
+            "endpoint": active_provider["endpoint"],
+            "model": active_provider["model"],
+            "temperature": active_provider["temperature"],
+            "timeout": active_provider["timeout"],
+            "api_key": active_provider["api_key"],
+        }
+        return settings
 
     def settings_public(self) -> dict:
-        key = str(self.settings.get("api_key", ""))
+        active = self._active_provider()
+        key = str(active.get("api_key", ""))
         return {
-            "endpoint": self.settings.get("endpoint", ""),
-            "model": self.settings.get("model", ""),
-            "temperature": self.settings.get("temperature", 0.2),
-            "timeout": self.settings.get("timeout", 120),
+            "endpoint": active.get("endpoint", ""),
+            "model": active.get("model", ""),
+            "temperature": active.get("temperature", 0.2),
+            "timeout": active.get("timeout", 120),
             "rules_only": bool(self.settings.get("rules_only", False)),
             "ai_prefill": bool(self.settings.get("ai_prefill", False)),
             "has_api_key": bool(key),
-            "api_key_hint": (key[:3] + "…" + key[-3:]) if len(key) > 8 else ("set" if key else ""),
+            "api_key_hint": self._key_hint(key),
+            "provider": active["id"],
+            "providers": [self._provider_public(provider) for provider in self.settings.get("providers", [])],
         }
 
     def update_settings(self, payload: dict) -> dict:
         with self.lock:
+            providers = [dict(provider) for provider in self.settings.get("providers", [])]
+            by_id = {provider["id"]: provider for provider in providers}
+            if "providers" in payload:
+                raw = payload["providers"]
+                if not isinstance(raw, list) or not raw:
+                    raise ApiError(i18n.t("At least one saved endpoint is needed."))
+                if len(raw) > 100:
+                    raise ApiError(i18n.t("Too many saved endpoints."))
+                rebuilt: list[dict] = []
+                used: set[str] = set()
+                for item in raw:
+                    if not isinstance(item, dict):
+                        raise ApiError(i18n.t("Each saved endpoint must be an object."))
+                    old = by_id.get(str(item.get("id") or "").strip(), {})
+                    rebuilt.append(self._make_provider(item, existing=old, used=used))
+                providers = rebuilt
+                by_id = {provider["id"]: provider for provider in providers}
+                self.settings["providers"] = providers
+                active = str(payload.get("provider") or self.settings.get("provider") or "")
+                if active not in by_id:
+                    active = providers[0]["id"]
+                self.settings["provider"] = active
+                self._sync_active_fields()
+            elif "provider" in payload:
+                active = str(payload.get("provider") or "")
+                if active not in by_id:
+                    raise ApiError(i18n.t("Unknown saved endpoint."))
+                self.settings["provider"] = active
+                self._sync_active_fields()
+
+            active_provider = self._active_provider()
             endpoint = payload.get("endpoint")
             if endpoint is not None:
-                self.settings["endpoint"] = str(endpoint).strip()
+                active_provider["endpoint"] = str(endpoint).strip()
             model = payload.get("model")
             if model is not None:
-                self.settings["model"] = str(model).strip()
+                active_provider["model"] = str(model).strip()
             if "temperature" in payload:
-                try:
-                    self.settings["temperature"] = max(0.0, min(2.0, float(payload["temperature"])))
-                except (TypeError, ValueError):
-                    raise ApiError(i18n.t("Temperature must be a number between 0 and 2."))
+                active_provider["temperature"] = self._clean_temperature(payload["temperature"], active_provider.get("temperature", 0.2))
             if "timeout" in payload:
-                try:
-                    self.settings["timeout"] = max(1.0, min(1200.0, float(payload["timeout"])))
-                except (TypeError, ValueError):
-                    raise ApiError(i18n.t("Timeout must be a number of seconds."))
+                active_provider["timeout"] = self._clean_timeout(payload["timeout"], active_provider.get("timeout", 120))
+            if payload.get("clear_api_key"):
+                active_provider["api_key"] = ""
+            elif payload.get("api_key"):
+                active_provider["api_key"] = str(payload["api_key"])
+            if not active_provider.get("name"):
+                active_provider["name"] = self._endpoint_label(active_provider.get("endpoint", ""))
             if "rules_only" in payload:
                 self.settings["rules_only"] = bool(payload["rules_only"])
             if "ai_prefill" in payload:
                 self.settings["ai_prefill"] = bool(payload["ai_prefill"])
-            if payload.get("clear_api_key"):
-                self.settings["api_key"] = ""
-            elif payload.get("api_key"):
-                self.settings["api_key"] = str(payload["api_key"])
+            self._sync_active_fields()
             _atomic_write(
                 self.settings_path,
                 json.dumps(self.settings, ensure_ascii=False, indent=2) + "\n",
@@ -1198,9 +1364,18 @@ class Project:
                 raise ApiError(i18n.t("The model answered with nothing."))
             return {"ok": True, "model": model, "answer": answer}
 
-    def list_models(self, endpoint: str | None = None, api_key: str | None = None) -> list[str]:
-        endpoint = endpoint if endpoint is not None else str(self.settings.get("endpoint", ""))
-        key = api_key if api_key is not None else str(self.settings.get("api_key", ""))
+    def list_models(self, endpoint: str | None = None, api_key: str | None = None, provider: str | None = None) -> list[str]:
+        selected = None
+        if provider:
+            selected = next((item for item in self.settings.get("providers", []) if item.get("id") == str(provider)), None)
+        if endpoint is None:
+            endpoint = selected.get("endpoint", "") if selected else str(self.settings.get("endpoint", ""))
+        if api_key:
+            key = str(api_key)
+        elif provider:
+            key = str(selected.get("api_key", "")) if selected is not None else ""
+        else:
+            key = str(self.settings.get("api_key", ""))
         try:
             return openai_compatible.list_models(endpoint, key, timeout=15)
         except openai_compatible.ReviewError as error:
@@ -1246,9 +1421,12 @@ class Project:
             }
 
     def test_connection(self, payload: dict) -> dict:
-        endpoint = payload.get("endpoint", self.settings.get("endpoint", ""))
-        key = payload.get("api_key") or self.settings.get("api_key", "")
-        models = self.list_models(str(endpoint), str(key))
+        provider = str(payload.get("provider") or "")
+        endpoint = payload.get("endpoint")
+        if endpoint is None:
+            selected = next((item for item in self.settings.get("providers", []) if item.get("id") == provider), None)
+            endpoint = selected.get("endpoint", "") if selected else self.settings.get("endpoint", "")
+        models = self.list_models(str(endpoint), payload.get("api_key") or None, provider or None)
         return {"ok": True, "models": models, "count": len(models)}
 
     # ------------------------------------------------------------------ file helpers

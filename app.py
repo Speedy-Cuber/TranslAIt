@@ -247,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                 })
             elif path == "/api/models":
-                models = self.project.list_models(body.get("endpoint"), body.get("api_key"))
+                models = self.project.list_models(body.get("endpoint"), body.get("api_key"), body.get("provider"))
                 self._json({"ok": True, "models": models})
             elif path == "/api/test":
                 self._json(self.project.test_connection(body))

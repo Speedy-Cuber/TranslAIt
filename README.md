@@ -64,8 +64,13 @@ have typed is never replaced — and **Rules only**, which never sends an entry 
 the endpoint. **File** switches which source and target files you work from;
 each source/target pair keeps its own decisions and undo history, so switching
 back restores them (a changed entry set in the same files is copied to
-`state/backup` first). **Model** holds the endpoint, model, key, temperature
-and timeout.
+`state/backup` first). **Model** keeps a list of saved endpoints: pick one from
+the drop-down at the top to switch providers quickly, and the fields below show
+that endpoint's name, address, model, key, temperature and timeout. **Add** creates
+another saved endpoint and **Delete** removes the chosen one; edits to all of them
+are kept when you press **Save settings**. The endpoint chosen there is the one
+used for reviews, chat and AI pre-fill, and the first one starts from the
+`[review]` section of `config.toml`.
 
 ## What it edits
 

@@ -198,6 +198,20 @@
 
       <section class="settings-pane" data-settings-pane="model" hidden>
         <div class="form-row">
+          <label for="provider-select" data-i18n="Saved endpoint">Saved endpoint</label>
+          <div class="inline">
+            <select id="provider-select"></select>
+            <button class="btn" id="provider-add" data-i18n="Add" data-i18n-title="Add another saved endpoint" title="Add another saved endpoint">Add</button>
+            <button class="btn" id="provider-delete" data-i18n="Delete" data-i18n-title="Remove this saved endpoint" title="Remove this saved endpoint">Delete</button>
+          </div>
+          <div class="help" data-i18n="Pick a saved endpoint to switch between providers quickly. The fields below show its settings; Save settings keeps your changes.">Pick a saved endpoint to switch between providers quickly. The fields below show its settings; Save settings keeps your changes.</div>
+        </div>
+        <div class="form-row">
+          <label for="provider-name" data-i18n="Endpoint name">Endpoint name</label>
+          <input id="provider-name" type="text" data-i18n-placeholder="a short name for this endpoint" placeholder="a short name for this endpoint" spellcheck="false">
+          <div class="help" data-i18n="Shown in the list of saved endpoints.">Shown in the list of saved endpoints.</div>
+        </div>
+        <div class="form-row">
           <label for="endpoint" data-i18n="OpenAI-compatible endpoint">OpenAI-compatible endpoint</label>
           <input id="endpoint" type="text" data-i18n-placeholder="http://localhost:1234/v1" placeholder="http://localhost:1234/v1" spellcheck="false">
           <div class="help"><span data-i18n="Any OpenAI-compatible server works; common local endpoints are">Any OpenAI-compatible server works; common local endpoints are</span> <code>http://localhost:1234/v1</code> <span data-i18n="(LM Studio) and">(LM Studio) and</span> <code>http://localhost:11434/v1</code> <span data-i18n="(Ollama). The endpoint is called only when you press Review or Test connection.">(Ollama). The endpoint is called only when you press Review or Test connection.</span></div>
