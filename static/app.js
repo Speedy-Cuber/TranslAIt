@@ -747,6 +747,22 @@ function textareaFor(quantity) {
   return document.querySelector("textarea.translation");
 }
 
+function focusTranslation(quantity = null, selection = null) {
+  const area = quantity === null || quantity === undefined
+    ? document.querySelector("textarea.translation")
+    : textareaFor(quantity);
+  if (!area) return;
+  area.focus();
+  const length = area.value.length;
+  if (selection) {
+    const start = Math.max(0, Math.min(selection.start, length));
+    const end = Math.max(0, Math.min(selection.end, length));
+    area.setSelectionRange(start, end);
+  } else {
+    area.setSelectionRange(length, length);
+  }
+}
+
 function fit(textarea) {
   textarea.style.height = "auto";
   const height = Math.min(420, Math.max(56, textarea.scrollHeight + 2));
@@ -1105,6 +1121,12 @@ function scheduleCheck() {
 
 async function save(stay) {
   if (!S.entry || S.busy) return;
+  const active = document.activeElement;
+  const activeArea = active && active.matches && active.matches("textarea.translation") ? active : null;
+  const activeQuantity = activeArea ? activeArea.dataset.q : null;
+  const activeSelection = activeArea
+    ? { start: activeArea.selectionStart, end: activeArea.selectionEnd }
+    : null;
   S.busy = true;
   try {
     const data = await api("/api/save", { name: S.entry.name, texts: gatherTexts(), stay: !!stay });
@@ -1120,8 +1142,10 @@ async function save(stay) {
     applyPayload(data);
     if (stay) {
       renderEntry();
+      focusTranslation(activeQuantity, activeSelection);
     } else {
       startEntry(S.entry, true);
+      focusTranslation();
     }
     toast(t("Saved {name}.", { name: previous }));
   } catch (error) {
