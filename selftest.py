@@ -503,6 +503,12 @@ class ReviewParseTest(unittest.TestCase):
         self.assertEqual(parsed["verdict"], "ok")
         self.assertEqual(parsed["notes"], ["Fine."])
 
+    def test_ok_with_no_notes_parses_as_all_good(self):
+        parsed = openai_compatible.parse_review('{"verdict":"ok","notes":[]}')
+        self.assertEqual(parsed["verdict"], "ok")
+        self.assertEqual(parsed["notes"], [])
+        self.assertEqual(parsed["suggestions"], {})
+
     def test_prose_is_kept_unchanged(self):
         parsed = openai_compatible.parse_review("The translation looks fine.")
         self.assertEqual(parsed["suggestions"], {})

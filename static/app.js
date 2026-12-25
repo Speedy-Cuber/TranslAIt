@@ -1322,17 +1322,22 @@ async function runCheck(useAi, quiet = false) {
       } else if (answer.ai) {
         const ai = answer.ai;
         const suggestions = ai.suggestions || {};
+        const glossary = ai.glossary_suggestions || [];
+        const notes = ai.notes || [];
         const verdict = ai.verdict || t("unclear");
+        const noChanges = !Object.keys(suggestions).length && !glossary.length;
+        const allGood = verdict === "ok" && noChanges && !notes.length;
         addMessage({
           role: "ai",
           tag: t("Model"),
           title: `${ai.model || t("model")} · ${verdict}`,
-          notes: ai.notes || [],
+          body: allGood ? t("The model found no change to make.") : null,
+          notes,
           suggestions,
-          glossary: ai.glossary_suggestions || [],
+          glossary,
           raw: ai.raw || "",
         });
-        if (!Object.keys(suggestions).length && !(ai.glossary_suggestions || []).length && verdict === "ok") {
+        if (noChanges && verdict === "ok") {
           notify(t("The model found no change to make."), "success", { ms: 3000 });
         }
       }
