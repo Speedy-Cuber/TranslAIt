@@ -138,7 +138,8 @@ the file in source order. It also writes `state/migration-report.json`.
   glossary and the last few turns, so follow-ups work. **Review with AI** adds the
   model's verdict, notes and suggestions here. Suggestions are recognised even
   when the model writes them as JSON text or puts them in a note, and each one
-  gets its own **Apply this** button. If the model also proposes a glossary word
+  gets its own **Apply this** button. If the model finds no changes to make, the
+  entry is saved and the next one opens. If the model also proposes a glossary word
   (say, the term the phone's own UI uses), the proposal appears under
   the suggestion with an editable translated word and a **Use in glossary** button.
   Nothing is written to the rules file until you press that button. A small divider marks each entry

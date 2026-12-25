@@ -1363,6 +1363,7 @@ async function runCheck(useAi, quiet = false) {
         });
         if (noChanges && verdict === "ok") {
           notify(t("The model found no change to make."), "success", { ms: 3000 });
+          await save(false);
         }
       }
     }
