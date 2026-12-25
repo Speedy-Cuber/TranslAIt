@@ -69,17 +69,17 @@ note = "Not 'ordenador'."
 
 [[glossary]]
 english = "pair"
-spanish = "emparejar"
-forms = ["empareja", "emparejar", "emparejamiento", "emparejados"]
+spanish = "vincular"
+forms = ["vincula", "vincular", "vinculación", "vinculados"]
 trigger = '\bpair(ing|ed)?\b'
-note = "To pair over Bluetooth; the noun is 'emparejamiento'."
+note = "To pair over Bluetooth; the noun is 'vinculación'."
 
 [[glossary]]
 english = "connect"
 spanish = "conectar"
 forms = ["conecta", "conectar", "conectado", "conectados", "conexión"]
 trigger = '\bconnect(ed|ing|ion)?\b'
-note = "Not 'vincular' for Bluetooth."
+note = "Not 'vincular', which is used for pairing."
 
 [[glossary]]
 english = "update"
