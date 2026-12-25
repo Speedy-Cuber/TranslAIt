@@ -1625,18 +1625,38 @@ function renderProviderSelect() {
   $("provider-delete").disabled = S.providerDrafts.length <= 1;
 }
 
+function renderModelOptions(models, selected) {
+  const select = $("model");
+  const names = [...new Set((models || []).map((name) => String(name || "").trim()).filter(Boolean))];
+  if (selected && !names.includes(selected)) names.unshift(selected);
+  select.textContent = "";
+  if (!names.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = t("Pick a model");
+    select.append(option);
+    return;
+  }
+  for (const name of names) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    select.append(option);
+  }
+  select.value = selected && names.includes(selected) ? selected : names[0];
+}
+
 function renderActiveProvider() {
   const draft = S.providerDrafts.find((provider) => provider.id === S.activeProviderId);
   if (!draft) return;
   $("provider-name").value = draft.name || "";
   $("endpoint").value = draft.endpoint || "";
-  $("model").value = draft.model || "";
+  renderModelOptions([], draft.model || "");
   $("temperature").value = draft.temperature ?? 0.2;
   $("timeout").value = draft.timeout ?? 120;
   $("api-key").value = draft.api_key || "";
   $("clear-key").checked = !!draft.clear_api_key;
   updateKeyHelp(draft);
-  $("model-list").innerHTML = "";
 }
 
 function syncProviderDraft() {
@@ -1771,23 +1791,16 @@ async function refreshModels() {
       provider: S.activeProviderId,
       ...(($("api-key").value || "").trim() ? { api_key: $("api-key").value.trim() } : {}),
     });
-    const list = $("model-list");
-    list.innerHTML = "";
-    for (const name of data.models || []) {
-      const option = document.createElement("option");
-      option.value = name;
-      list.append(option);
-    }
     if (!data.models || !data.models.length) {
       status.className = "settings-status error";
       status.textContent = t("The server listed no models. Load or serve a model, then press Refresh again.");
       return;
     }
-    if (!$("model").value) $("model").value = data.models[0];
+    renderModelOptions(data.models, $("model").value);
     status.className = "settings-status ok";
     status.textContent = data.models.length === 1
-      ? t("{count} model found. The field now suggests them as you type.", { count: data.models.length })
-      : t("{count} models found. The field now suggests them as you type.", { count: data.models.length });
+      ? t("{count} model found. Pick it from the Model list.", { count: data.models.length })
+      : t("{count} models found. Pick one from the Model list.", { count: data.models.length });
   } catch (error) {
     status.className = "settings-status error";
     status.textContent = error.message;
@@ -1809,14 +1822,7 @@ async function testConnection() {
       ? t("Connected. {count} model available.", { count: data.count })
       : t("Connected. {count} models available.", { count: data.count });
     if (data.models && data.models.length) {
-      const list = $("model-list");
-      list.innerHTML = "";
-      for (const name of data.models) {
-        const option = document.createElement("option");
-        option.value = name;
-        list.append(option);
-      }
-      if (!$("model").value) $("model").value = data.models[0];
+      renderModelOptions(data.models, $("model").value);
     }
   } catch (error) {
     status.className = "settings-status error";

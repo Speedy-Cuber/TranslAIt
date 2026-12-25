@@ -35,7 +35,7 @@ fields in different tabs and commit them together.
 Open **Settings → Model**. Any OpenAI-compatible server works; enter its endpoint,
 for example `http://localhost:1234/v1` (LM Studio) or
 `http://localhost:11434/v1` (Ollama). Press **Refresh** to list the available
-models and pick one, or type the model id yourself. **Test connection** checks
+models and pick one from the Model drop-down. **Test connection** checks
 the server. The endpoint is only called when you press **Review with AI**, send
 a question in the chat, **Refresh** or **Test connection**, or open an entry
 while **AI pre-fill** is on.
