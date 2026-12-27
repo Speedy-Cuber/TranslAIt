@@ -36,9 +36,9 @@ Open **Settings → Model**. Any OpenAI-compatible server works; enter its endpo
 for example `http://localhost:1234/v1` (LM Studio) or
 `http://localhost:11434/v1` (Ollama). Press **Refresh** to list the available
 models and pick one from the Model drop-down. **Test connection** checks
-the server. The endpoint is only called when you press **Review with AI**, send
-a question in the chat, **Refresh** or **Test connection**, or open an entry
-while **AI pre-fill** is on.
+the server. The endpoint is only called when you press **Review with AI** or
+**Review all**, send a question in the chat, **Refresh** or **Test connection**,
+or open an entry while **AI pre-fill** is on.
 
 ![Settings — Model](docs/screenshots/settings-model.jpg)
 
@@ -147,6 +147,13 @@ the file in source order. It also writes `state/migration-report.json`.
   indicator here while the entry is written.
 - **Top right**: search. Search the source text, the translated text or entry names,
   or switch to **Glossary** for the project's terms. Click a result to open it.
+- **Review all** in the top bar checks every translated entry in batches for
+  spelling and grammar errors and for consistent wording, using the glossary and
+  similar accepted entries as references. Each proposed change is a separate,
+  selectable item with its own before/after preview and reason, so several
+  changes in the same sentence can be accepted one at a time or together.
+  **Accept selected** writes the chosen changes in one go; each entry keeps an
+  undo step. **Stop** ends a run early, and **Open entry** jumps to an item.
 - **Bottom right**: the English entry (with its context comment and placeholders)
   and the translation editor. **Review with AI** sits under the editor with the save
   buttons. Errors block saving; warnings and notes do not.

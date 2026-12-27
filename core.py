@@ -39,6 +39,9 @@ STOPWORDS = {
     "its", "their", "them", "they", "can", "may", "use", "using", "one", "two", "all", "any",
     "app", "pairfree", "settings", "device", "devices", "sound", "earbuds", "headphones",
 }
+REVIEW_ALL_MAX_ENTRIES = 20
+REVIEW_ALL_MAX_CHARS = 6500
+REVIEW_ALL_REFERENCE_LIMIT = 15
 
 
 class ApiError(Exception):
@@ -192,6 +195,8 @@ class Project:
 
         self.warnings: list[str] = []
         self.file_problems: list[str] = []
+        self.review_all_job: dict | None = None
+        self._review_all_thread: threading.Thread | None = None
         help_setting = str(project.get("help_localization", "") or "").strip()
         self.help_code = _canonical_locale(help_setting) if help_setting else ""
         self.help_path: Path | None = None
@@ -703,6 +708,7 @@ class Project:
     def reload(self, initial: bool = False) -> dict:
         with self.lock:
             self.rules = Rules(self.rules_path)
+            self.review_all_job = None
             self.target = self._read_target()
             self._load_help()
             self.file_problems = self._check_pairfree()
@@ -1506,6 +1512,518 @@ class Project:
             if not answer:
                 raise ApiError(i18n.t("The model answered with nothing."))
             return {"ok": True, "model": model, "answer": answer, "reasoning": reasoning}
+
+    # ------------------------------------------------------------------ review all
+
+    @staticmethod
+    def _review_references(batch_names: set[str], metas: list[dict]) -> list[dict]:
+        words: set[str] = set()
+        for meta in metas:
+            if meta["name"] not in batch_names:
+                continue
+            text = " ".join(meta["english"].values()).casefold()
+            words.update(word for word in re.findall(r"[\wÀ-ÿ]+", text) if len(word) > 3 and word not in STOPWORDS)
+        if not words:
+            return []
+        scored = []
+        for meta in metas:
+            if meta["name"] in batch_names:
+                continue
+            text = " ".join(meta["english"].values()).casefold()
+            other = {word for word in re.findall(r"[\wÀ-ÿ]+", text) if len(word) > 3 and word not in STOPWORDS}
+            score = len(words & other)
+            if score:
+                scored.append((score, meta["index"], meta))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        out = []
+        for score, index, meta in scored[:REVIEW_ALL_REFERENCE_LIMIT]:
+            out.append({
+                "name": meta["name"],
+                "english": _clip(" / ".join(meta["english"].values()), 180),
+                "spanish": _clip(" / ".join(meta["spanish"].values()), 180),
+            })
+        return out
+
+    @staticmethod
+    def _review_duplicates(metas: list[dict]) -> list[dict]:
+        groups: dict[str, list[dict]] = {}
+        for meta in metas:
+            key = json.dumps(meta["english"], sort_keys=True, ensure_ascii=False)
+            groups.setdefault(key, []).append(meta)
+        out = []
+        for items in groups.values():
+            if len(items) < 2:
+                continue
+            variants = {json.dumps(item["spanish"], sort_keys=True, ensure_ascii=False) for item in items}
+            if len(variants) < 2:
+                continue
+            out.append({
+                "english": items[0]["english"],
+                "variants": [{"name": item["name"], "spanish": item["spanish"]} for item in items[:5]],
+            })
+            if len(out) >= 10:
+                break
+        return out
+
+    def _review_all_messages(
+        self,
+        batch: list[dict],
+        language: str,
+        register: str,
+        rules_prompt: str,
+        references: list[dict],
+        duplicates: list[dict],
+    ) -> list[dict]:
+        system = (
+            f"You are a meticulous {language} reviewer for PairFree, an open-source app that controls earbuds, "
+            "headphones and speakers. You are reviewing a batch of existing translations for spelling errors, "
+            "grammatical errors, punctuation and consistency in wording. Follow the project's rules and glossary "
+            "exactly. Do not invent device behaviour or vendor details. Answer with JSON only, no prose and no code "
+            "fence, in this shape:\n"
+            '{"changes":[{"entry":"<entry name>","form":"<form key>",'
+            '"kind":"spelling"|"grammar"|"consistency"|"wording"|"punctuation"|"other",'
+            '"find":"<exact substring of the current translation>","replace":"<corrected text for that substring>",'
+            '"reason":"<short reason in English>"}]}\n'
+            "Rules for changes:\n"
+            "- Review every entry and every form in the batch.\n"
+            "- Report each independent change separately, even when several occur in the same sentence. A spelling "
+            "fix and a wording change in the same sentence must be two separate items with separate, non-overlapping "
+            "find/replace spans.\n"
+            "- find must be an exact substring of that entry's current translation and occur exactly once in that "
+            "form; include enough surrounding words to make it unique when needed. replace is only the corrected "
+            "version of find, not a rewrite of the whole sentence unless that is the smallest change.\n"
+            "- Do not let changes overlap. Do not repeat a change. Do not propose a change whose find equals replace.\n"
+            "- Keep every placeholder (%1$s, %2$d, %%, and so on) with its number and letter, and keep the meaning, "
+            "tone and brevity of the English.\n"
+            "- For a singular entry use the form key \"\". For a plural entry use the quantity keys exactly as shown "
+            "(one, other, ...).\n"
+            "- Use kind spelling or grammar for errors, consistency when a term or phrase disagrees with the "
+            "glossary, the reference entries or another entry in the batch, wording for a clearer or more natural "
+            "phrase, and punctuation for punctuation.\n"
+            "- Check consistency of wording and terminology across the batch, the reference entries and the "
+            "glossary. When two entries use different wording for the same English term or phrase, propose the "
+            "smallest change that makes them consistent and mention the matching entry or glossary term in reason.\n"
+            "- Report only real problems. Return {\"changes\":[]} when nothing is wrong.\n\n"
+            + (f"Register: {register}\n" if register else "")
+            + rules_prompt
+        )
+        payload = []
+        for meta in batch:
+            item = {
+                "entry": meta["name"],
+                "kind": meta["kind"],
+                "english": meta["english"],
+                "spanish": meta["spanish"],
+            }
+            if meta.get("context"):
+                item["context"] = meta["context"]
+            if meta.get("local_checks"):
+                item["local_checks"] = meta["local_checks"]
+            payload.append(item)
+        lines = [
+            "Translations to review (JSON array):",
+            json.dumps(payload, ensure_ascii=False, indent=1),
+        ]
+        if references:
+            lines.append("")
+            lines.append("Other translated entries with similar English (reference for consistent wording):")
+            for ref in references:
+                lines.append(f"- {ref['name']}: {ref['english']} -> {ref['spanish']}")
+        if duplicates:
+            lines.append("")
+            lines.append("Same English text translated differently in other entries (check consistency):")
+            for group in duplicates:
+                english = _clip(" / ".join(group["english"].values()), 160)
+                variants = "; ".join(
+                    f"{item['name']}: {_clip(' / '.join(item['spanish'].values()), 160)}"
+                    for item in group["variants"]
+                )
+                lines.append(f"- {english} => {variants}")
+        lines.append("")
+        lines.append("Return the JSON object now.")
+        user = "\n".join(lines)
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    @staticmethod
+    def _clean_review_changes(raw_changes: list[dict], batch_meta: dict[str, dict], batch_index: int) -> tuple[list[dict], list[str]]:
+        out: list[dict] = []
+        warnings: list[str] = []
+        aliases = {"", "_", "text", "string", "null", "0"}
+        for item in raw_changes:
+            if len(out) >= 100:
+                warnings.append(i18n.t("Batch {batch}: more than 100 changes were returned; the rest were ignored.", batch=batch_index))
+                break
+            name = str(item.get("entry", "")).strip()
+            meta = batch_meta.get(name)
+            if meta is None:
+                if len(warnings) < 8:
+                    warnings.append(i18n.t("Batch {batch}: skipped a change for unknown entry {name}.", batch=batch_index, name=name))
+                continue
+            form = item.get("form", "")
+            form = "" if form is None else str(form)
+            if meta["kind"] == "string":
+                if form in aliases:
+                    form = ""
+            if form not in meta["spanish"]:
+                if len(warnings) < 8:
+                    warnings.append(i18n.t("Batch {batch}: skipped a change for unknown form {form} in {name}.", batch=batch_index, form=form or "(singular)", name=name))
+                continue
+            find = item.get("find")
+            replace = item.get("replace")
+            if not isinstance(find, str) or not isinstance(replace, str) or not find or find == replace:
+                continue
+            text = meta["spanish"].get(form, "")
+            count = text.count(find)
+            if count != 1:
+                if len(warnings) < 8:
+                    warnings.append(i18n.t(
+                        "Batch {batch}: skipped a change for {name} because its old text occurs {count} times in the translation.",
+                        batch=batch_index, name=name, count=count,
+                    ))
+                continue
+            if sorted(generic.placeholder_tokens(find)) != sorted(generic.placeholder_tokens(replace)):
+                if len(warnings) < 8:
+                    warnings.append(i18n.t("Batch {batch}: skipped a change for {name} because it would alter a placeholder.", batch=batch_index, name=name))
+                continue
+            candidate = text.replace(find, replace, 1)
+            if sorted(generic.placeholder_tokens(text)) != sorted(generic.placeholder_tokens(candidate)):
+                if len(warnings) < 8:
+                    warnings.append(i18n.t("Batch {batch}: skipped a change for {name} because it would alter a placeholder.", batch=batch_index, name=name))
+                continue
+            kind = str(item.get("kind") or "other").strip().casefold()
+            if kind not in ("spelling", "grammar", "consistency", "wording", "punctuation", "other"):
+                kind = "other"
+            reason = " ".join(str(item.get("reason") or "").split())[:400]
+            out.append({
+                "id": f"{batch_index}:{len(out)}",
+                "name": name,
+                "kind": kind,
+                "form": form,
+                "find": find,
+                "replace": replace,
+                "reason": reason,
+            })
+        return out, warnings
+
+    def _run_review_all(self, job_id: str, context: dict) -> None:
+        for index, batch in enumerate(context["batches"]):
+            with self.lock:
+                job = self.review_all_job
+                if not job or job.get("id") != job_id or job.get("status") != "running":
+                    return
+                job["batch"] = index + 1
+            messages = self._review_all_messages(
+                batch,
+                context["language"],
+                context["register"],
+                context["rules_prompt"],
+                context["references"][index],
+                context["duplicates"],
+            )
+            try:
+                answer = openai_compatible.chat(
+                    context["endpoint"],
+                    context["model"],
+                    messages,
+                    api_key=context["api_key"],
+                    temperature=context["temperature"],
+                    timeout=context["timeout"],
+                    max_tokens=3000,
+                    disable_reasoning=context["disable_reasoning"],
+                )
+            except Exception as error:
+                with self.lock:
+                    job = self.review_all_job
+                    if job and job.get("id") == job_id and job.get("status") == "running":
+                        job["status"] = "error"
+                        job["error"] = str(error)
+                        job["finished"] = _now()
+                return
+            with self.lock:
+                job = self.review_all_job
+                if not job or job.get("id") != job_id or job.get("status") != "running":
+                    return
+            parsed = openai_compatible.parse_review_changes(answer)
+            batch_meta = {meta["name"]: meta for meta in batch}
+            warnings: list[str] = []
+            if parsed is None:
+                changes: list[dict] = []
+                warnings.append(i18n.t("Batch {batch}: the model's answer was not valid JSON; no changes were taken from it.", batch=index + 1))
+            else:
+                changes, warnings = self._clean_review_changes(parsed, batch_meta, index + 1)
+            with self.lock:
+                job = self.review_all_job
+                if not job or job.get("id") != job_id or job.get("status") != "running":
+                    return
+                job["changes"].extend(changes)
+                job["warnings"].extend(warnings)
+                del job["warnings"][40:]
+                job["processed"] = min(job["total"], job["processed"] + len(batch))
+                job["batch"] = index + 1
+        with self.lock:
+            job = self.review_all_job
+            if job and job.get("id") == job_id and job.get("status") == "running":
+                job["status"] = "done"
+                job["processed"] = job["total"]
+                job["finished"] = _now()
+
+    def _review_all_snapshot(self, job: dict | None) -> dict:
+        if not job:
+            return {
+                "ok": True,
+                "status": "idle",
+                "total": 0,
+                "processed": 0,
+                "batches": 0,
+                "batch": 0,
+                "model": "",
+                "started": "",
+                "finished": "",
+                "error": "",
+                "warnings": [],
+                "change_count": 0,
+                "groups": [],
+            }
+        meta = job.get("entry_meta") or {}
+        changes = job.get("changes") or []
+        groups: dict[str, dict] = {}
+        for change in changes:
+            name = str(change.get("name", ""))
+            if name not in groups:
+                info = meta.get(name) or {}
+                source = self.source_by_name.get(name)
+                target = self.target.get(name)
+                groups[name] = {
+                    "name": name,
+                    "index": info.get("index", 0),
+                    "kind": info.get("kind", ""),
+                    "context": info.get("context", ""),
+                    "english": self._forms_to_json(self._display_forms(source)) if source else dict(info.get("english") or {}),
+                    "spanish": self._forms_to_json(self._display_forms(target)) if target else dict(info.get("spanish") or {}),
+                    "changes": [],
+                }
+            groups[name]["changes"].append(dict(change))
+        ordered = sorted(groups.values(), key=lambda group: (meta.get(group["name"]) or {}).get("index", 0))
+        return {
+            "ok": True,
+            "status": job.get("status", "idle"),
+            "total": int(job.get("total", 0)),
+            "processed": int(job.get("processed", 0)),
+            "batches": int(job.get("batches", 0)),
+            "batch": int(job.get("batch", 0)),
+            "model": job.get("model", ""),
+            "started": job.get("started", ""),
+            "finished": job.get("finished", ""),
+            "error": job.get("error", ""),
+            "warnings": list(job.get("warnings") or []),
+            "change_count": len(changes),
+            "groups": ordered,
+        }
+
+    def review_all_status(self) -> dict:
+        with self.lock:
+            return self._review_all_snapshot(self.review_all_job)
+
+    def start_review_all(self) -> dict:
+        with self.lock:
+            current = self.review_all_job
+            if current and current.get("status") == "running":
+                return self._review_all_snapshot(current)
+            if self.settings.get("rules_only"):
+                raise ApiError(i18n.t("Rules-only mode is on. Turn it off in Settings to ask a model."))
+            metas: list[dict] = []
+            for index, source in enumerate(self.queue):
+                target = self.target.get(source.name)
+                if target is None:
+                    continue
+                english = self._display_forms(source)
+                spanish = self._display_forms(target)
+                issues = self.rules.check(source.name, source.kind, english, spanish)
+                local_checks = []
+                for issue in issues[:6]:
+                    message = str(issue.get("message") or "").strip()
+                    if message:
+                        local_checks.append(_clip(message, 220))
+                metas.append({
+                    "name": source.name,
+                    "index": index,
+                    "kind": source.kind,
+                    "context": _clip((source.comment or source.section or "").strip(), 300),
+                    "english": self._forms_to_json(english),
+                    "spanish": self._forms_to_json(spanish),
+                    "local_checks": local_checks,
+                })
+            if not metas:
+                raise ApiError(i18n.t("There are no translated entries to review."))
+            endpoint, model, api_key = self._chat_target()
+            batches: list[list[dict]] = []
+            current_batch: list[dict] = []
+            size = 0
+            for meta in metas:
+                item_size = len(json.dumps(meta, ensure_ascii=False))
+                if current_batch and (len(current_batch) >= REVIEW_ALL_MAX_ENTRIES or size + item_size > REVIEW_ALL_MAX_CHARS):
+                    batches.append(current_batch)
+                    current_batch = []
+                    size = 0
+                current_batch.append(meta)
+                size += item_size
+            if current_batch:
+                batches.append(current_batch)
+            references = [
+                self._review_references({meta["name"] for meta in batch}, metas)
+                for batch in batches
+            ]
+            duplicates = self._review_duplicates(metas)
+            job_id = f"{time.time_ns()}-{threading.get_ident()}"
+            job = {
+                "id": job_id,
+                "status": "running",
+                "started": _now(),
+                "finished": "",
+                "model": model,
+                "total": len(metas),
+                "processed": 0,
+                "batch": 0,
+                "batches": len(batches),
+                "entry_meta": {meta["name"]: meta for meta in metas},
+                "changes": [],
+                "warnings": [],
+                "error": "",
+                "cancel": False,
+            }
+            self.review_all_job = job
+            context = {
+                "endpoint": endpoint,
+                "model": model,
+                "api_key": api_key,
+                "temperature": float(self.settings.get("temperature", 0.2)),
+                "timeout": float(self.settings.get("timeout", 120)),
+                "disable_reasoning": bool(self.settings.get("disable_reasoning", True)),
+                "language": self.rules.language,
+                "register": self.rules.register,
+                "rules_prompt": self.rules.prompt(),
+                "batches": batches,
+                "references": references,
+                "duplicates": duplicates,
+            }
+            thread = threading.Thread(target=self._run_review_all, args=(job_id, context), daemon=True, name="translait-review-all")
+            self._review_all_thread = thread
+            thread.start()
+            return self._review_all_snapshot(job)
+
+    def cancel_review_all(self) -> dict:
+        with self.lock:
+            job = self.review_all_job
+            if job and job.get("status") == "running":
+                job["cancel"] = True
+                job["status"] = "cancelled"
+                job["finished"] = _now()
+            return self._review_all_snapshot(job)
+
+    def apply_review_changes(self, changes: list) -> dict:
+        with self.lock:
+            if not isinstance(changes, list) or not changes:
+                raise ApiError(i18n.t("No changes were selected."))
+            if len(changes) > 200:
+                raise ApiError(i18n.t("Too many changes in one request."))
+            self._check_conflict()
+            applied: list[dict] = []
+            rejected: list[dict] = []
+            working: dict[str, dict] = {}
+            order: list[str] = []
+            before_by_name: dict[str, dict] = {}
+            for position, item in enumerate(changes):
+                change_id = str(item.get("id") if isinstance(item, dict) and item.get("id") not in (None, "") else position)
+                if not isinstance(item, dict):
+                    rejected.append({"id": change_id, "index": position, "error": i18n.t("That change is not valid.")})
+                    continue
+                name = str(item.get("name") or item.get("entry") or "").strip()
+                source = self.source_by_name.get(name)
+                if source is None or name not in self.queue_names:
+                    rejected.append({"id": change_id, "index": position, "error": i18n.t("{name} is not an entry this project translates.", name=name)})
+                    continue
+                target = self.target.get(name)
+                if target is None:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": i18n.t("{name} has no saved translation to change.", name=name)})
+                    continue
+                if name not in working:
+                    display = self._display_forms(target)
+                    working[name] = {
+                        "display": self._forms_to_json(display),
+                        "raw": None,
+                    }
+                    before_by_name[name] = self._snapshot(name)
+                    order.append(name)
+                display_map = working[name]["display"]
+                form = item.get("form", "")
+                form = "" if form is None else str(form)
+                if source.kind == "string" and form in ("", "_", "text", "string", "null", "0"):
+                    form = ""
+                if form not in display_map:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": i18n.t("The form {form} was not found in {name}.", form=form or "(singular)", name=name)})
+                    continue
+                find = item.get("find")
+                replace = item.get("replace")
+                if not isinstance(find, str) or not isinstance(replace, str) or not find or find == replace:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": i18n.t("That change has no usable old and new text.")})
+                    continue
+                text = display_map.get(form, "")
+                count = text.count(find)
+                if count == 0:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": i18n.t("The old text is no longer in the translation.")})
+                    continue
+                if count > 1:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": i18n.t("The old text occurs more than once in the translation.")})
+                    continue
+                candidate = dict(display_map)
+                candidate[form] = text.replace(find, replace, 1)
+                try:
+                    checked = self.validate(name, candidate)
+                except ApiError as error:
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": str(error)})
+                    continue
+                if not checked["ok"]:
+                    detail = "; ".join(str(issue.get("message") or "") for issue in checked["errors"][:2]).strip()
+                    rejected.append({"id": change_id, "index": position, "name": name, "error": detail or i18n.t("The change does not pass the local checks.")})
+                    continue
+                working[name]["display"] = self._forms_to_json(checked["forms"])
+                working[name]["raw"] = checked["_raw_forms"]
+                applied.append({"id": change_id, "index": position, "name": name, "form": form})
+            changed_names = [name for name in order if working[name].get("raw") is not None]
+            if changed_names:
+                old_entries = {name: self.target.get(name) for name in changed_names}
+                try:
+                    for name in changed_names:
+                        source = self.source_by_name[name]
+                        self.target[name] = Entry(name=name, kind=source.kind, forms=working[name]["raw"], translatable=True)
+                        self.state.setdefault("status", {}).pop(name, None)
+                    self._write_target()
+                except Exception as error:
+                    for name in changed_names:
+                        old = old_entries[name]
+                        if old is None:
+                            self.target.pop(name, None)
+                        else:
+                            self.target[name] = old
+                    raise ApiError(i18n.t("Could not write the target file: {error}", error=error)) from error
+                self.file_problems = self._check_pairfree()
+                current_index = self.current_index()
+                for name in changed_names:
+                    after = self._snapshot(name)
+                    self._commit("review", name, before_by_name[name], after, current_index, current_index)
+                self._save_state()
+                job = self.review_all_job
+                if isinstance(job, dict):
+                    meta = job.get("entry_meta") or {}
+                    for name in changed_names:
+                        if name in meta:
+                            meta[name]["spanish"] = self._forms_to_json(self._display_forms(self.target.get(name)))
+                    applied_ids = {str(item["id"]) for item in applied if item.get("id") not in (None, "")}
+                    if applied_ids and isinstance(job.get("changes"), list):
+                        job["changes"] = [change for change in job["changes"] if str(change.get("id")) not in applied_ids]
+            result = self._payload_after()
+            result.update({"ok": True, "applied": applied, "rejected": rejected})
+            return result
 
     def list_models(self, endpoint: str | None = None, api_key: str | None = None, provider: str | None = None) -> list[str]:
         selected = None

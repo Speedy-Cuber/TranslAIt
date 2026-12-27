@@ -28,6 +28,7 @@
       <button class="btn icon" id="theme-toggle" data-i18n-title="Light or dark" data-i18n-aria-label="Light or dark" title="Light or dark" aria-label="Light or dark">◐</button>
       <button class="btn icon" id="undo-btn" data-i18n-title="Undo the last saved action (Alt+Z)" data-i18n-aria-label="Undo" title="Undo the last saved action (Alt+Z)" aria-label="Undo">↶</button>
       <button class="btn icon" id="redo-btn" data-i18n-title="Redo (Alt+Shift+Z)" data-i18n-aria-label="Redo" title="Redo (Alt+Shift+Z)" aria-label="Redo">↷</button>
+      <button class="btn" id="review-all-btn" data-i18n="Review all" data-i18n-title="Check every translated entry for spelling, grammar and consistent wording" title="Check every translated entry for spelling, grammar and consistent wording">Review all</button>
       <button class="btn" id="settings-btn" data-i18n="Settings" data-i18n-title="Settings" title="Settings">Settings</button>
     </div>
   </header>
@@ -298,6 +299,31 @@
       <div class="spacer"></div>
       <button class="btn ghost" id="settings-cancel" data-i18n="Cancel">Cancel</button>
       <button class="btn primary" id="settings-save" data-i18n="Save settings">Save settings</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="review-all-modal" aria-hidden="true">
+  <div class="modal review-modal" role="dialog" aria-modal="true" aria-labelledby="review-all-title">
+    <div class="modal-head">
+      <h2 id="review-all-title" data-i18n="Review all translations">Review all translations</h2>
+      <div class="spacer"></div>
+      <button class="btn ghost small" id="review-all-close" data-i18n="Close" data-i18n-aria-label="Close review" aria-label="Close review">Close</button>
+    </div>
+    <div class="review-toolbar">
+      <div class="review-status" id="review-all-status" role="status" aria-live="polite"></div>
+      <div class="review-progress" id="review-all-progress" hidden><i id="review-all-progress-bar"></i></div>
+    </div>
+    <div class="modal-body review-body">
+      <div class="review-warnings" id="review-all-warnings" hidden></div>
+      <div id="review-all-list"></div>
+    </div>
+    <div class="modal-foot">
+      <label class="check review-select-all" id="review-all-select-all-wrap" hidden><input type="checkbox" id="review-all-select-all"> <span data-i18n="Select all">Select all</span></label>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="review-all-cancel" data-i18n="Stop" hidden>Stop</button>
+      <button class="btn" id="review-all-start" data-i18n="Review again">Review again</button>
+      <button class="btn primary" id="review-all-apply" data-i18n="Accept selected" disabled>Accept selected</button>
     </div>
   </div>
 </div>

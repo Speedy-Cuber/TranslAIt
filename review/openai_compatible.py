@@ -170,6 +170,86 @@ def normalize_review(value: dict) -> dict:
 
 
 
+def parse_review_changes(text) -> list[dict] | None:
+    """Changes proposed by a review of all translations.
+
+    Accepts the requested ``{"changes": [...]}`` object and the common aliases
+    models use.  Returns None when the answer holds no JSON at all, so the caller
+    can report a malformed batch instead of silently showing "no changes".
+    """
+    value = _json_object(text)
+    items = None
+    if isinstance(value, dict):
+        for key in ("changes", "edits", "items", "suggestions", "issues", "corrections"):
+            if key in value:
+                candidate = value[key]
+                if isinstance(candidate, list):
+                    items = candidate
+                    break
+                if isinstance(candidate, dict):
+                    items = [candidate]
+                    break
+                if candidate is None:
+                    items = []
+                    break
+        if items is None and any(key in value for key in ("find", "old", "original")):
+            items = [value]
+        if items is None:
+            items = []
+    else:
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", str(text or "").strip())
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+        start, end = cleaned.find("["), cleaned.rfind("]")
+        if start >= 0 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                items = parsed
+        if items is None:
+            return None
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for item in items[:300]:
+        if not isinstance(item, dict):
+            continue
+        entry = item.get("entry", item.get("entry_name", item.get("name", "")))
+        form = item.get("form", item.get("key", item.get("quantity", "")))
+        find = item.get("find", item.get("old", item.get("original", item.get("search", ""))))
+        replace = item.get("replace", item.get("new", item.get("replacement", item.get("correction", ""))))
+        kind = item.get("kind", item.get("type", item.get("category", "other")))
+        reason = item.get("reason", item.get("note", item.get("explanation", item.get("message", ""))))
+        if not isinstance(entry, str) or not isinstance(find, str) or not isinstance(replace, str):
+            continue
+        if form is None:
+            form = ""
+        if not isinstance(form, str):
+            form = str(form)
+        entry = entry.strip()
+        if not entry or not find or find == replace:
+            continue
+        if len(find) > 1000 or len(replace) > 1000:
+            continue
+        kind = str(kind or "other").strip().casefold()
+        if kind not in ("spelling", "grammar", "consistency", "wording", "punctuation", "other"):
+            kind = "other"
+        reason = " ".join(str(reason or "").split())[:400]
+        key = (entry, form, find, replace)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "entry": entry,
+            "form": form,
+            "find": find,
+            "replace": replace,
+            "kind": kind,
+            "reason": reason,
+        })
+    return out
+
+
 class ReviewError(Exception):
     pass
 

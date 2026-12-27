@@ -561,6 +561,31 @@ class ReviewParseTest(unittest.TestCase):
         self.assertEqual(value["suggestions"], {"one": "Uno", "other": "Otros"})
 
 
+    def test_review_all_changes_parse_aliases_and_fences(self):
+        parsed = openai_compatible.parse_review_changes(
+            '```json\n{"changes":[{"entry":"home_title","form":null,"type":"spelling","old":"Configuacion",'
+            '"new":"Configuración","note":"Missing accent."}]}\n```'
+        )
+        self.assertEqual([
+            {
+                "entry": "home_title",
+                "form": "",
+                "find": "Configuacion",
+                "replace": "Configuración",
+                "kind": "spelling",
+                "reason": "Missing accent.",
+            }
+        ], parsed)
+
+    def test_review_all_accepts_a_bare_list_and_empty_changes(self):
+        self.assertEqual(
+            [{"entry": "a", "form": "", "find": "x", "replace": "y", "kind": "other", "reason": ""}],
+            openai_compatible.parse_review_changes('[{"entry":"a","find":"x","replace":"y"}]'),
+        )
+        self.assertEqual([], openai_compatible.parse_review_changes('{"changes":[]}'))
+        self.assertIsNone(openai_compatible.parse_review_changes("No JSON here."))
+
+
 class ChatClientTest(unittest.TestCase):
     def test_chat_passes_max_tokens_and_returns_content(self):
         payload = {"choices": [{"message": {"role": "assistant", "content": "Claro."}}]}
@@ -789,6 +814,193 @@ class ReviewAITest(unittest.TestCase):
             self.project.test_connection({"endpoint": "http://localhost:3333/v1", "provider": "new-unsaved"})
             self.assertEqual("http://localhost:3333/v1", listing.call_args.args[0])
             self.assertEqual("", listing.call_args.args[1])
+
+
+class ReviewAllTest(unittest.TestCase):
+    ENTRY = "sound_link_title"
+    ORIGINAL = "Este celular no reproduce el sonido por estos audífonos"
+    FIRST = {
+        "entry": ENTRY,
+        "form": "",
+        "kind": "wording",
+        "find": "no reproduce el sonido",
+        "replace": "no emite el sonido",
+        "reason": "More natural wording.",
+    }
+    SECOND = {
+        "entry": ENTRY,
+        "form": "",
+        "kind": "consistency",
+        "find": "estos audífonos",
+        "replace": "estos auriculares",
+        "reason": "Use the glossary term.",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Project(_copy_project(Path(self.tmp.name)))
+        self.project.settings.update(rules_only=False, endpoint="http://127.0.0.1:9/v1", model="test-model")
+        target = self.project.target.get(self.ENTRY)
+        if target is None:
+            raise unittest.SkipTest("the target file does not include the test entry")
+        saved = self.project.save(self.ENTRY, {"": self.ORIGINAL}, stay=True)
+        self.assertTrue(saved["ok"], saved)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, answer_for):
+        with mock.patch("core.openai_compatible.chat", side_effect=answer_for):
+            self.project.start_review_all()
+            thread = self.project._review_all_thread
+            if thread is not None:
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive())
+        snapshot = self.project.review_all_status()
+        return snapshot, snapshot
+
+    def _answer(self, changes):
+        def answer(endpoint, model, messages, **kwargs):
+            user = messages[-1]["content"]
+            if f'"entry": "{self.ENTRY}"' in user:
+                return json.dumps({"changes": changes}, ensure_ascii=False)
+            return '{"changes":[]}'
+        return answer
+
+    def _two_changes(self):
+        _, snapshot = self._run(self._answer([self.FIRST, self.SECOND]))
+        self.assertEqual("done", snapshot["status"], snapshot)
+        self.assertEqual(2, snapshot["change_count"])
+        self.assertEqual(1, len(snapshot["groups"]))
+        group = snapshot["groups"][0]
+        self.assertEqual(self.ENTRY, group["name"])
+        self.assertEqual(self.ORIGINAL, group["spanish"][""])
+        self.assertEqual({"wording", "consistency"}, {change["kind"] for change in group["changes"]})
+        return group["changes"]
+
+    def test_each_change_in_a_sentence_can_be_accepted_separately(self):
+        changes = self._two_changes()
+        first = next(change for change in changes if change["kind"] == "wording")
+        second = next(change for change in changes if change["kind"] == "consistency")
+        result = self.project.apply_review_changes([first])
+        self.assertTrue(result["ok"])
+        self.assertEqual(1, len(result["applied"]))
+        self.assertEqual([], result["rejected"])
+        self.assertEqual(
+            "Este celular no emite el sonido por estos audífonos",
+            self.project._display_forms(self.project.target[self.ENTRY])[None],
+        )
+        remaining = self.project.review_all_status()
+        self.assertEqual(1, remaining["change_count"])
+        self.assertEqual(second["id"], remaining["groups"][0]["changes"][0]["id"])
+
+        result = self.project.apply_review_changes([second])
+        self.assertEqual(1, len(result["applied"]))
+        self.assertEqual(
+            "Este celular no emite el sonido por estos auriculares",
+            self.project._display_forms(self.project.target[self.ENTRY])[None],
+        )
+        self.assertEqual(0, self.project.review_all_status()["change_count"])
+        self.project.undo()
+        self.assertEqual(
+            "Este celular no emite el sonido por estos audífonos",
+            self.project._display_forms(self.project.target[self.ENTRY])[None],
+        )
+
+    def test_two_changes_can_be_accepted_together(self):
+        changes = self._two_changes()
+        result = self.project.apply_review_changes(changes)
+        self.assertEqual(2, len(result["applied"]))
+        self.assertEqual([], result["rejected"])
+        self.assertEqual(
+            "Este celular no emite el sonido por estos auriculares",
+            self.project._display_forms(self.project.target[self.ENTRY])[None],
+        )
+        self.assertEqual(1, len([item for item in self.project.history if item.get("kind") == "review"]))
+
+    def test_stale_or_ambiguous_changes_are_rejected_with_a_reason(self):
+        changes = self._two_changes()
+        first = next(change for change in changes if change["kind"] == "wording")
+        self.project.apply_review_changes([first])
+        result = self.project.apply_review_changes([first])
+        self.assertEqual([], result["applied"])
+        self.assertEqual(1, len(result["rejected"]))
+        self.assertIn("no longer", result["rejected"][0]["error"].casefold())
+
+        result = self.project.apply_review_changes([
+            {
+                "id": "dup",
+                "name": self.ENTRY,
+                "form": "",
+                "find": "el",
+                "replace": "la",
+            }
+        ])
+        self.assertEqual([], result["applied"])
+        self.assertEqual(1, len(result["rejected"]))
+
+    def test_unsafe_changes_are_filtered_before_review_results(self):
+        _, snapshot = self._run(self._answer([
+            {
+                "entry": self.ENTRY,
+                "form": "",
+                "kind": "spelling",
+                "find": "celular",
+                "replace": "celular %1$s",
+                "reason": "Bad placeholder.",
+            },
+            {
+                "entry": self.ENTRY,
+                "form": "",
+                "kind": "spelling",
+                "find": "missing text",
+                "replace": "other",
+                "reason": "Not in sentence.",
+            },
+            {
+                "entry": "no_such_entry",
+                "form": "",
+                "kind": "spelling",
+                "find": "a",
+                "replace": "b",
+                "reason": "Unknown.",
+            },
+            self.FIRST,
+        ]))
+        self.assertEqual("done", snapshot["status"])
+        self.assertEqual(1, snapshot["change_count"])
+        self.assertTrue(snapshot["warnings"])
+        self.assertIn("placeholder", " ".join(snapshot["warnings"]).casefold())
+
+    def test_malformed_batch_answer_warns_and_continues(self):
+        _, snapshot = self._run(lambda *args, **kwargs: "not json at all")
+        self.assertEqual("done", snapshot["status"])
+        self.assertEqual(0, snapshot["change_count"])
+        self.assertTrue(snapshot["warnings"])
+
+    def test_rules_only_blocks_the_bulk_review(self):
+        self.project.settings.update(rules_only=True)
+        with self.assertRaises(ApiError):
+            self.project.start_review_all()
+
+    def test_stopping_a_running_review_keeps_finished_batches(self):
+        started = __import__("threading").Event()
+        original_chat = openai_compatible.chat
+
+        def slow_chat(*args, **kwargs):
+            started.set()
+            __import__("time").sleep(0.3)
+            return '{"changes":[]}'
+
+        with mock.patch("core.openai_compatible.chat", side_effect=slow_chat):
+            self.project.start_review_all()
+            self.assertTrue(started.wait(3))
+            cancelled = self.project.cancel_review_all()
+            self.assertEqual("cancelled", cancelled["status"])
+            self.project._review_all_thread.join(timeout=5)
+            self.assertFalse(self.project._review_all_thread.is_alive())
+        self.assertEqual("cancelled", self.project.review_all_status()["status"])
+        self.assertIsNotNone(original_chat)
 
 
 class PickFolderTest(unittest.TestCase):

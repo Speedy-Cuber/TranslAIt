@@ -200,6 +200,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **self.project.config_options()})
             elif parts.path == "/api/health":
                 self._json({"ok": True})
+            elif parts.path == "/api/review-all/status":
+                self._json(self.project.review_all_status())
             elif parts.path.startswith("/api/"):
                 self._error(i18n.t("Unknown API route."), 404)
             else:
@@ -269,6 +271,12 @@ class Handler(BaseHTTPRequestHandler):
                     except ApiError as error:
                         answer["ai_error"] = str(error)
                 self._json(answer)
+            elif path == "/api/review-all/start":
+                self._json(self.project.start_review_all())
+            elif path == "/api/review-all/cancel":
+                self._json(self.project.cancel_review_all())
+            elif path == "/api/review-all/apply":
+                self._json(self.project.apply_review_changes(body.get("changes") or []))
             elif path == "/api/translate":
                 self._json(self.project.translate_entry(str(body.get("name", ""))))
             elif path == "/api/ask":

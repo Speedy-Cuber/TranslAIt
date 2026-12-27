@@ -22,6 +22,12 @@ const S = {
   lastIssueSignature: "",
   reviewing: false,
   lastArea: null,
+  reviewAll: null,
+  reviewAllTimer: null,
+  reviewAllUnselected: new Set(),
+  reviewAllRejected: {},
+  reviewAllListKey: "",
+  reviewAllBusy: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1473,6 +1479,394 @@ function applySuggestions(suggestions, owner = "") {
   }
 }
 
+/* ------------------------------------------------------------------ review all */
+
+function reviewAllOpen() {
+  return $("review-all-modal").classList.contains("open");
+}
+
+function reviewKindLabel(kind) {
+  if (kind === "spelling") return t("spelling");
+  if (kind === "grammar") return t("grammar");
+  if (kind === "consistency") return t("consistency");
+  if (kind === "wording") return t("wording");
+  if (kind === "punctuation") return t("punctuation");
+  return t("other");
+}
+
+function allReviewChanges(snapshot = S.reviewAll) {
+  const out = [];
+  for (const group of (snapshot && snapshot.groups) || []) {
+    for (const change of group.changes || []) {
+      out.push({ ...change, name: group.name });
+    }
+  }
+  return out;
+}
+
+function selectedReviewChanges() {
+  return allReviewChanges().filter((change) => !S.reviewAllUnselected.has(String(change.id)));
+}
+
+function updateReviewAllButtons() {
+  const status = S.reviewAll && S.reviewAll.status;
+  const running = status === "running";
+  const changes = allReviewChanges();
+  const selected = changes.filter((change) => !S.reviewAllUnselected.has(String(change.id)));
+  const cancel = $("review-all-cancel");
+  const start = $("review-all-start");
+  const apply = $("review-all-apply");
+  const selectAllWrap = $("review-all-select-all-wrap");
+  const selectAll = $("review-all-select-all");
+  if (!cancel || !start || !apply || !selectAllWrap || !selectAll) return;
+  cancel.hidden = !running;
+  cancel.disabled = S.reviewAllBusy;
+  start.hidden = running;
+  start.disabled = S.reviewAllBusy || running;
+  apply.disabled = S.reviewAllBusy || running || !selected.length;
+  apply.textContent = selected.length
+    ? t("Accept selected ({count})", { count: selected.length })
+    : t("Accept selected");
+  selectAllWrap.hidden = !changes.length;
+  selectAll.disabled = S.reviewAllBusy;
+  selectAll.checked = changes.length > 0 && selected.length === changes.length;
+  selectAll.indeterminate = selected.length > 0 && selected.length < changes.length;
+}
+
+function reviewTextWithMark(text, start, length, className) {
+  const span = el("span", "review-text");
+  if (start < 0 || length <= 0) {
+    span.textContent = text;
+    return span;
+  }
+  span.append(document.createTextNode(text.slice(0, start)));
+  span.append(el("mark", className, text.slice(start, start + length)));
+  span.append(document.createTextNode(text.slice(start + length)));
+  return span;
+}
+
+function reviewSentenceLine(label, node) {
+  const line = el("div", "review-sentence");
+  line.append(el("span", "review-label", label));
+  line.append(node);
+  return line;
+}
+
+function reviewChangeNode(group, change) {
+  const id = String(change.id);
+  const row = el("div", "review-change");
+  const error = S.reviewAllRejected[id];
+  if (error) row.classList.add("rejected");
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.dataset.changeId = id;
+  checkbox.checked = !S.reviewAllUnselected.has(id);
+  checkbox.disabled = S.reviewAllBusy;
+  checkbox.setAttribute("aria-label", t("Accept this change"));
+  checkbox.addEventListener("change", () => {
+    if (checkbox.checked) S.reviewAllUnselected.delete(id);
+    else S.reviewAllUnselected.add(id);
+    updateReviewAllButtons();
+  });
+  row.append(checkbox);
+
+  const main = el("div", "review-change-main");
+  const head = el("div", "review-change-head");
+  head.append(el("span", `review-kind ${change.kind || "other"}`, reviewKindLabel(change.kind)));
+  if (change.form) head.append(el("span", "review-form", t("Form: {form}", { form: change.form })));
+  if (error) head.append(el("span", "review-error", error));
+  main.append(head);
+
+  const english = ((group.english || {})[change.form] || "").trim();
+  const spanish = (group.spanish || {})[change.form] || "";
+  if (english) {
+    const line = el("div", "review-english");
+    line.append(el("span", "review-label", t("English")));
+    line.append(el("span", "review-text", english));
+    main.append(line);
+  }
+
+  const diff = el("div", "review-diff");
+  diff.append(el("span", "review-old", change.find));
+  diff.append(el("span", "review-arrow", "→"));
+  diff.append(el("span", "review-new", change.replace || t("(remove)")));
+  main.append(diff);
+
+  const start = spanish.indexOf(change.find);
+  if (start < 0) {
+    main.append(reviewSentenceLine(t("Current"), reviewTextWithMark(spanish, -1, 0, "review-old-mark")));
+  } else {
+    main.append(reviewSentenceLine(t("Current"), reviewTextWithMark(spanish, start, change.find.length, "review-old-mark")));
+    const after = spanish.slice(0, start) + change.replace + spanish.slice(start + change.find.length);
+    main.append(reviewSentenceLine(t("After this change"), reviewTextWithMark(after, start, change.replace.length, "review-new-mark")));
+  }
+  if (change.reason) main.append(el("div", "review-reason", change.reason));
+  row.append(main);
+  return row;
+}
+
+function reviewStatusText(snapshot) {
+  const status = snapshot.status || "idle";
+  if (status === "running") {
+    return t("Reviewing translations: {processed} of {total} entries checked (batch {batch} of {batches})…", {
+      processed: snapshot.processed,
+      total: snapshot.total,
+      batch: snapshot.batch,
+      batches: snapshot.batches,
+    });
+  }
+  if (status === "done") {
+    const count = snapshot.change_count || 0;
+    return count
+      ? t("Review finished. Suggested changes: {count}", { count })
+      : t("Review finished. No changes were suggested.");
+  }
+  if (status === "cancelled") {
+    return t("Review stopped. Suggested changes so far: {count}", { count: snapshot.change_count || 0 });
+  }
+  if (status === "error") {
+    return t("The review stopped with an error: {error}", { error: snapshot.error || t("unknown error") });
+  }
+  return t("No review has been run yet.");
+}
+
+function renderReviewList(snapshot) {
+  const list = $("review-all-list");
+  const body = document.querySelector(".review-body");
+  const scroll = body ? body.scrollTop : 0;
+  const rejected = S.reviewAllRejected;
+  const key = JSON.stringify({
+    status: snapshot.status,
+    groups: snapshot.groups || [],
+    rejected,
+  });
+  if (key === S.reviewAllListKey) return;
+  S.reviewAllListKey = key;
+  list.textContent = "";
+  const groups = snapshot.groups || [];
+  if (!groups.length) {
+    let message = t("Waiting for results…");
+    if (snapshot.status === "done") message = t("The review found no changes.");
+    else if (snapshot.status === "error") message = t("The review stopped before finishing. Press Review again to try again.");
+    else if (snapshot.status === "cancelled") message = t("The review was stopped. Press Review again to check the remaining entries.");
+    list.append(el("div", "review-empty", message));
+  } else {
+    for (const group of groups) {
+      const node = el("div", "review-group");
+      const head = el("div", "review-group-head");
+      head.append(el("span", "entry-name", group.name));
+      const open = el("button", "btn ghost small", t("Open entry"));
+      open.type = "button";
+      open.addEventListener("click", () => {
+        const name = group.name;
+        closeReviewAll();
+        gotoEntry({ name });
+      });
+      head.append(open);
+      node.append(head);
+      if (group.context) node.append(el("div", "review-context", group.context));
+      for (const change of group.changes || []) node.append(reviewChangeNode(group, change));
+      list.append(node);
+    }
+  }
+  if (body) body.scrollTop = scroll;
+}
+
+function renderReviewAll(snapshot) {
+  if (!snapshot) return;
+  S.reviewAll = snapshot;
+  const present = new Set(allReviewChanges(snapshot).map((change) => String(change.id)));
+  for (const id of [...S.reviewAllUnselected]) {
+    if (!present.has(id)) S.reviewAllUnselected.delete(id);
+  }
+  for (const id of Object.keys(S.reviewAllRejected)) {
+    if (!present.has(id)) delete S.reviewAllRejected[id];
+  }
+  const statusNode = $("review-all-status");
+  statusNode.className = "review-status";
+  statusNode.textContent = reviewStatusText(snapshot);
+  if (snapshot.status === "error") statusNode.classList.add("error");
+  if (snapshot.status === "done") statusNode.classList.add("ok");
+  const progress = $("review-all-progress");
+  if (snapshot.total > 0) {
+    progress.hidden = false;
+    const percent = snapshot.status === "done"
+      ? 100
+      : Math.max(0, Math.min(100, Math.round((snapshot.processed / snapshot.total) * 100)));
+    $("review-all-progress-bar").style.width = `${percent}%`;
+  } else {
+    progress.hidden = true;
+  }
+  const warnings = snapshot.warnings || [];
+  const box = $("review-all-warnings");
+  box.textContent = "";
+  box.hidden = !warnings.length;
+  if (warnings.length) {
+    box.append(el("div", "review-warnings-title", t("Notes from the review:")));
+    const ul = el("ul");
+    for (const warning of warnings) ul.append(el("li", "", warning));
+    box.append(ul);
+  }
+  renderReviewList(snapshot);
+  updateReviewAllButtons();
+}
+
+function stopReviewAllPoll() {
+  if (S.reviewAllTimer) {
+    clearTimeout(S.reviewAllTimer);
+    S.reviewAllTimer = null;
+  }
+}
+
+function scheduleReviewAllPoll() {
+  stopReviewAllPoll();
+  S.reviewAllTimer = setTimeout(pollReviewAll, 700);
+}
+
+async function pollReviewAll() {
+  S.reviewAllTimer = null;
+  if (!reviewAllOpen()) return;
+  try {
+    const snapshot = await api("/api/review-all/status");
+    renderReviewAll(snapshot);
+    if (snapshot.status === "running" && reviewAllOpen()) scheduleReviewAllPoll();
+  } catch (error) {
+    const statusNode = $("review-all-status");
+    statusNode.textContent = error.message;
+    statusNode.className = "review-status error";
+  }
+}
+
+async function openReviewAll() {
+  const modal = $("review-all-modal");
+  modal.classList.add("open");
+  modal.setAttribute("aria-hidden", "false");
+  try {
+    const snapshot = await api("/api/review-all/status");
+    renderReviewAll(snapshot);
+    if (snapshot.status === "running") scheduleReviewAllPoll();
+    else if (snapshot.status === "idle") startReviewAll();
+  } catch (error) {
+    const statusNode = $("review-all-status");
+    statusNode.textContent = error.message;
+    statusNode.className = "review-status error";
+    toast(error.message, true);
+  }
+}
+
+function closeReviewAll() {
+  const modal = $("review-all-modal");
+  modal.classList.remove("open");
+  modal.setAttribute("aria-hidden", "true");
+  stopReviewAllPoll();
+}
+
+async function startReviewAll() {
+  if (S.reviewAllBusy) return;
+  const statusNode = $("review-all-status");
+  if (S.settings && S.settings.rules_only) {
+    const message = t("Rules-only mode is on. Turn it off in Settings to ask a model.");
+    notify(message, "warning", { key: "rules-only" });
+    statusNode.className = "review-status warning";
+    statusNode.textContent = message;
+    return;
+  }
+  S.reviewAllBusy = true;
+  S.reviewAllUnselected = new Set();
+  S.reviewAllRejected = {};
+  S.reviewAllListKey = "";
+  updateReviewAllButtons();
+  statusNode.className = "review-status";
+  statusNode.textContent = t("Starting review…");
+  try {
+    const snapshot = await api("/api/review-all/start", {});
+    renderReviewAll(snapshot);
+    if (snapshot.status === "running") scheduleReviewAllPoll();
+  } catch (error) {
+    statusNode.textContent = error.message;
+    statusNode.className = "review-status error";
+    toast(error.message, true);
+  } finally {
+    S.reviewAllBusy = false;
+    updateReviewAllButtons();
+  }
+}
+
+async function cancelReviewAll() {
+  if (S.reviewAllBusy) return;
+  try {
+    const snapshot = await api("/api/review-all/cancel", {});
+    stopReviewAllPoll();
+    renderReviewAll(snapshot);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function applySelectedReviewChanges() {
+  if (S.reviewAllBusy) return;
+  const changes = selectedReviewChanges();
+  if (!changes.length) return;
+  if (!maybeDiscard()) return;
+  S.reviewAllBusy = true;
+  updateReviewAllButtons();
+  for (const box of document.querySelectorAll("#review-all-list input[data-change-id]")) box.disabled = true;
+  try {
+    const payload = changes.map((change) => ({
+      id: change.id,
+      name: change.name,
+      form: change.form,
+      find: change.find,
+      replace: change.replace,
+    }));
+    const data = await api("/api/review-all/apply", { changes: payload });
+    const applied = data.applied || [];
+    const rejected = data.rejected || [];
+    S.reviewAllRejected = {};
+    for (const item of rejected) {
+      if (item && item.id !== undefined) {
+        S.reviewAllRejected[String(item.id)] = item.error || t("That change could not be applied.");
+      }
+    }
+    if (applied.length) {
+      for (const item of applied) {
+        if (item && item.id !== undefined) S.reviewAllUnselected.delete(String(item.id));
+      }
+      applyPayload(data);
+      if (data.entry) startEntry(S.entry, true);
+    }
+    const snapshot = await api("/api/review-all/status");
+    S.reviewAllListKey = "";
+    renderReviewAll(snapshot);
+    if (applied.length && rejected.length) {
+      notify(t("Applied {applied} changes; {rejected} could not be applied.", {
+        applied: applied.length,
+        rejected: rejected.length,
+      }), "warning");
+    } else if (applied.length) {
+      notify(applied.length === 1 ? t("Applied 1 change.") : t("Applied {count} changes.", { count: applied.length }), "success");
+    } else if (rejected.length) {
+      notify(t("{count} changes could not be applied; see the reasons beside them.", { count: rejected.length }), "warning");
+    }
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    S.reviewAllBusy = false;
+    for (const box of document.querySelectorAll("#review-all-list input[data-change-id]")) box.disabled = false;
+    updateReviewAllButtons();
+  }
+}
+
+function toggleAllReviewChanges() {
+  const checked = $("review-all-select-all").checked;
+  S.reviewAllUnselected = new Set();
+  if (!checked) {
+    for (const change of allReviewChanges()) S.reviewAllUnselected.add(String(change.id));
+  }
+  for (const box of document.querySelectorAll("#review-all-list input[data-change-id]")) box.checked = checked;
+  updateReviewAllButtons();
+}
+
 /* ------------------------------------------------------------------ search */
 
 function syncGlossary() {
@@ -2278,6 +2672,14 @@ function showShortcuts() {
 }
 
 function onKeydown(event) {
+  const reviewOpen = $("review-all-modal").classList.contains("open");
+  if (reviewOpen) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeReviewAll();
+    }
+    return;
+  }
   const modalOpen = $("settings-modal").classList.contains("open");
   if (modalOpen) {
     if (event.key === "Escape") {
@@ -2327,6 +2729,15 @@ function wire() {
   $("undo-btn").addEventListener("click", undo);
   $("redo-btn").addEventListener("click", redo);
   $("settings-btn").addEventListener("click", openSettings);
+  $("review-all-btn").addEventListener("click", openReviewAll);
+  $("review-all-close").addEventListener("click", closeReviewAll);
+  $("review-all-start").addEventListener("click", startReviewAll);
+  $("review-all-cancel").addEventListener("click", cancelReviewAll);
+  $("review-all-apply").addEventListener("click", applySelectedReviewChanges);
+  $("review-all-select-all").addEventListener("change", toggleAllReviewChanges);
+  $("review-all-modal").addEventListener("click", (event) => {
+    if (event.target === $("review-all-modal")) closeReviewAll();
+  });
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveAllSettings);
