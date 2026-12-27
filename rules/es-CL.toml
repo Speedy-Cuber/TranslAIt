@@ -19,7 +19,7 @@ inverted_punctuation = true
 
 [notes]
 register = "Chilean Spanish, tú. Address the reader directly; avoid usted and ustedes, and avoid vos."
-word = "PairFree uses 'audífonos' for earbuds and headphones, 'celular' for the phone, 'configuración' for the app's settings, and 'computador' for a computer."
+word = "PairFree uses 'audífonos' for earbuds and headphones, 'celular' for the phone, 'configuración' (plural 'configuraciones') for the app's settings, 'parlante' for a speaker, and 'computador' for a computer."
 names = "Look names, model names and vendor preset names may stay as they are; do not translate PairFree, Bluetooth, ANC, EQ, firmware, or a product name."
 ui = "Keep labels short. A button or a row title that grows too long is cut off on a phone."
 punctuation = "Questions open with ¿ and exclamations with ¡."
@@ -305,6 +305,82 @@ forms = ["sistema"]
 trigger = '\bsystem\b'
 note = "'Same as the phone' is 'Igual que el celular'."
 
+[[glossary]]
+english = "speaker"
+spanish = "parlante"
+forms = ["parlante", "parlantes", "altoparlante", "altoparlantes"]
+trigger = '\bspeaker[s]?\b'
+note = "Chilean Spanish uses 'parlante' (DLE marks it for Chile); not 'altavoz' or 'bocina'."
+
+[[glossary]]
+english = "screen"
+spanish = "pantalla"
+forms = ["pantalla", "pantallas"]
+trigger = '\bscreen[s]?\b'
+note = "Also for the screen on a charging case."
+
+[[glossary]]
+english = "file"
+spanish = "archivo"
+forms = ["archivo", "archivos"]
+trigger = '\bfile[s]?\b'
+note = "Chilean and Latin American usage: 'archivo', not 'fichero'."
+
+[[glossary]]
+english = "charger"
+spanish = "cargador"
+forms = ["cargador", "cargadores"]
+trigger = '\bcharger[s]?\b'
+note = ""
+
+[[glossary]]
+english = "laptop"
+spanish = "computador portátil"
+forms = ["computador portátil", "computadores portátiles", "portátil", "portátiles", "notebook", "notebooks"]
+trigger = '\blaptop[s]?\b'
+note = "In Chile 'notebook' is common (SENAMA's glossary uses it); 'computador portátil' is the full form."
+
+[[glossary]]
+english = "tablet"
+spanish = "tablet"
+forms = ["tablet", "tablets", "tableta", "tabletas"]
+trigger = '\btablet[s]?\b'
+note = "SENAMA's glossary uses 'tablet' (feminine: la tablet); 'tableta' is also valid."
+
+[[glossary]]
+english = "mouse"
+spanish = "mouse"
+forms = ["mouse", "mouses", "mice"]
+trigger = '\bmouse[s]?\b'
+note = "The Academia Chilena de la Lengua recommends 'mouse' in Chile rather than 'ratón'."
+
+[[glossary]]
+english = "download"
+spanish = "descargar"
+forms = ["descarga", "descargas", "descargar", "descargando", "descargado", "descargados", "descargada", "descargadas"]
+trigger = '\bdownload(s|ed|ing)?\b'
+note = "Use 'descargar', not 'bajar'."
+
+[[glossary]]
+english = "upload"
+spanish = "subir"
+forms = ["sube", "subir", "subiendo", "subida", "subidas", "subido", "subidos", "carga", "cargar", "cargando", "cargado"]
+trigger = '\bupload(s|ed|ing)?\b'
+note = "Use 'subir' for uploading; 'cargar' is also understood."
+
+[[glossary]]
+english = "app"
+spanish = "app"
+forms = ["app", "apps", "aplicación", "aplicaciones"]
+note = "Feminine in Chile: la app. 'Aplicación' is also correct."
+
+[[glossary]]
+english = "Wi-Fi"
+spanish = "wifi"
+forms = ["wifi", "wi-fi"]
+trigger = '\bwi-?fi\b'
+note = "SENAMA writes 'Wi-Fi'; Fundéu recommends 'wifi', lowercase and without a hyphen."
+
 # Words and forms to avoid. A warning, never a build error.
 [[avoid]]
 find = "auriculares"
@@ -370,6 +446,51 @@ note = "App is feminine: de la app."
 find = "al app"
 replace = "a la app"
 note = "App is feminine: a la app."
+
+[[avoid]]
+find = "altavoz"
+replace = "parlante"
+note = "Use parlante in Chilean Spanish."
+
+[[avoid]]
+find = "altavoces"
+replace = "parlantes"
+note = "Use parlantes in Chilean Spanish."
+
+[[avoid]]
+find = "bocina"
+replace = "parlante"
+note = "Use parlante for a speaker."
+
+[[avoid]]
+find = "bocinas"
+replace = "parlantes"
+note = "Use parlantes for speakers."
+
+[[avoid]]
+find = "fichero"
+replace = "archivo"
+note = "Use archivo."
+
+[[avoid]]
+find = "ficheros"
+replace = "archivos"
+note = "Use archivos."
+
+[[avoid]]
+find = "ratón"
+replace = "mouse"
+note = "In Chile the Academia Chilena de la Lengua recommends mouse."
+
+[[avoid]]
+find = "ratones"
+replace = "mouses"
+note = "Plural of mouse in Chile: mouses."
+
+[[avoid]]
+find = "computadoras"
+replace = "computadores"
+note = "Chilean Spanish uses computador; plural computadores."
 
 # Formal address that should be tú. Each is a warning with a suggested rewrite.
 [[formal]]

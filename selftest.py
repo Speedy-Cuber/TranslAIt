@@ -143,6 +143,36 @@ class RuleTest(unittest.TestCase):
         issues = rules.check("x", "string", {None: "Bluetooth settings"}, {None: "Configuraciones de Bluetooth"})
         self.assertFalse([issue for issue in issues if issue["code"] == "glossary"])
 
+    def test_chilean_technology_terms_are_in_the_glossary(self):
+        rules = Rules(TOOL / "rules/es-CL.toml")
+        terms = {term["english"]: term for term in rules.public()["glossary"]}
+        expected = {
+            "speaker": "parlante",
+            "screen": "pantalla",
+            "file": "archivo",
+            "charger": "cargador",
+            "laptop": "computador portátil",
+            "tablet": "tablet",
+            "mouse": "mouse",
+            "download": "descargar",
+            "upload": "subir",
+            "app": "app",
+            "Wi-Fi": "wifi",
+        }
+        for english, spanish in expected.items():
+            self.assertIn(english, terms)
+            self.assertEqual(spanish, terms[english]["spanish"])
+        self.assertIn("parlante", rules.prompt())
+        self.assertIn("configuraciones", rules.prompt())
+        issues = rules.check("x", "string", {None: "Speaker"}, {None: "Parlante"})
+        self.assertFalse([issue for issue in issues if issue["code"] == "glossary"])
+        issues = rules.check("x", "string", {None: "Speaker"}, {None: "Altavoz"})
+        self.assertTrue(any(issue["code"] == "avoid" and any(
+            fix["replace"] == "parlante" for fix in issue.get("fixes", [])
+        ) for issue in issues))
+        issues = rules.check("x", "string", {None: "Export file"}, {None: "Exportar fichero"})
+        self.assertTrue(any(issue["code"] == "avoid" for issue in issues))
+
     def test_formal_imperative_is_flagged(self):
         issues = self.rules.check("x", "string", {None: "Choose them"}, {None: "Escoja ellos"})
         self.assertTrue([issue for issue in issues if issue["code"] == "formal"])
