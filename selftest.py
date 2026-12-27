@@ -28,7 +28,10 @@ CONFIG = TOOL / "config.toml"
 def _copy_project(root: Path, full_target: bool = False) -> Path:
     pairfree = TOOL.parent / "pairfree-es" / "PairFree"
     source = pairfree / "android/app/src/main/res/values/strings.xml"
-    target = pairfree / "android/app/src/main/res/values-es/strings.xml"
+    settings = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
+    configured_target = pairfree / settings.get("project", {}).get(
+        "target", "android/app/src/main/res/values-es/strings.xml"
+    )
     if not source.exists():
         raise unittest.SkipTest("PairFree's English file is not at the expected path")
     repo = root / "repo"
@@ -36,7 +39,7 @@ def _copy_project(root: Path, full_target: bool = False) -> Path:
     (repo / "android/app/src/main/res/values-es").mkdir(parents=True)
     (repo / "tools").mkdir()
     shutil.copy2(source, repo / "android/app/src/main/res/values/strings.xml")
-    if target.exists():
+    if configured_target.exists():
         if full_target:
             backup = TOOL / "state" / "backup"
             candidates = sorted(backup.glob("*-strings.xml"))
@@ -44,7 +47,7 @@ def _copy_project(root: Path, full_target: bool = False) -> Path:
                 raise unittest.SkipTest("no pre-migration backup to test migration with")
             shutil.copy2(candidates[-1], repo / "android/app/src/main/res/values-es/strings.xml")
         else:
-            shutil.copy2(target, repo / "android/app/src/main/res/values-es/strings.xml")
+            shutil.copy2(configured_target, repo / "android/app/src/main/res/values-es/strings.xml")
     shutil.copy2(pairfree / "tools/translations.py", repo / "tools/translations.py")
     config = root / "config.toml"
     config.write_text(
@@ -75,9 +78,9 @@ class AdapterTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_source_shape(self):
-        self.assertEqual(len(self.project.source_entries), 3526)
-        self.assertEqual(len(self.project.queue), 3331)
-        self.assertEqual(sum(1 for entry in self.project.source_entries if entry.kind == "plurals"), 6)
+        self.assertEqual(len(self.project.source_entries), 4668)
+        self.assertEqual(len(self.project.queue), 4457)
+        self.assertEqual(sum(1 for entry in self.project.source_entries if entry.kind == "plurals"), 7)
         self.assertFalse(self.project.needs_migration())
 
     def test_round_trip(self):
@@ -803,13 +806,21 @@ class I18nTest(unittest.TestCase):
 class MigrationTest(unittest.TestCase):
     def test_full_copy_becomes_sparse_with_a_backup(self):
         with tempfile.TemporaryDirectory() as folder:
-            project = Project(_copy_project(Path(folder), full_target=True))
+            project = Project(_copy_project(Path(folder)))
+            source_text = project.source_path.read_text(encoding="utf-8")
+            translated = source_text.replace(
+                '<string name="app_language">Language: %1$s</string>',
+                '<string name="app_language">Idioma: %1$s</string>',
+                1,
+            )
+            self.assertNotEqual(source_text, translated)
+            project.target_path.write_text(translated, encoding="utf-8")
+            project.reload()
             self.assertTrue(project.needs_migration())
-            self.assertEqual(len(project.target), 2579)
             report = project.migrate()
-            self.assertEqual(report["kept_count"], 29)
-            self.assertEqual(len(project.target), 29)
-            self.assertEqual(project.progress()["translated"], 29)
+            self.assertEqual(report["kept_count"], 1)
+            self.assertEqual(len(project.target), 1)
+            self.assertEqual(project.progress()["translated"], 1)
             self.assertEqual([], project.file_problems)
             self.assertTrue(Path(report["backup"]).exists())
             self.assertTrue(Path(report["backup"]).with_suffix(Path(report["backup"]).suffix + ".sha256").exists())
@@ -1004,6 +1015,7 @@ class ConfigEditTest(unittest.TestCase):
         labels = {option["code"]: option["label"] for option in configedit.localization_options()}
         self.assertEqual(labels["es"], "Spanish")
         self.assertEqual(labels["es-419"], "Latin American Spanish")
+        self.assertEqual(labels["es-CL"], "Chilean Spanish")
 
         with tempfile.TemporaryDirectory() as folder:
             config_path = _copy_project(Path(folder))
