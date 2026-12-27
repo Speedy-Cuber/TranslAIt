@@ -208,10 +208,12 @@ by default.
 
 A regional variant is another rules file for the same target language, marked
 with `variant_of = "<code>"` — `rules/es-419.toml` is Latin American Spanish,
-`rules/es.toml` is the neutral Spanish it is a variant of. A file with
+`rules/es-CL.toml` is Chilean Spanish, and `rules/es.toml` is the neutral Spanish
+they are variants of. A file with
 `variant_of` is not offered as a target language of its own; it appears in the
 **Localization** select under its target language, and choosing it changes
-`[rules] file` only, so the target file stays in `values-<code>/`.
+`[rules] file` only. Set `[project] target` explicitly to use a regional folder
+such as `values-es-rCL/`.
 
 The file is data, not code:
 

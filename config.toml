@@ -2,7 +2,7 @@
 # The checkout that holds the language files.
 repo = "../pairfree-es/PairFree"
 source = "android/app/src/main/res/values/strings.xml"
-target = "android/app/src/main/res/values-es/strings.xml"
+target = "android/app/src/main/res/values-es-rCL/strings.xml"
 source_language = "en"
 target_language = "es"
 # PairFree's own text only; vendor_* preset wording is deliberately left out.
@@ -20,7 +20,7 @@ state = "state"
 
 [rules]
 # The language's glossary and checks. A relative path is from this file.
-file = "rules/es-419.toml"
+file = "rules/es-CL.toml"
 
 [review]
 # Any OpenAI-compatible server: LM Studio, Ollama, vLLM, llama.cpp...
