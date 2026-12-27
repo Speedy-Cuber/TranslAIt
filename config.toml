@@ -3,6 +3,8 @@
 repo = "../pairfree-es/PairFree"
 source = "android/app/src/main/res/values/strings.xml"
 target = "android/app/src/main/res/values-es-rCL/strings.xml"
+# Another localization shown under the source text as read-only help ("" is off).
+help_localization = "es-CO"
 source_language = "en"
 target_language = "es"
 # PairFree's own text only; vendor_* preset wording is deliberately left out.

@@ -975,6 +975,36 @@ function renderEntry() {
   englishField.append(englishBox);
   editor.append(englishField);
 
+  if (entry.help) {
+    const help = entry.help;
+    const uiLocale = (S.boot && S.boot.ui && S.boot.ui.language) || "en";
+    const helpName = help.label || languageName(help.code, uiLocale);
+    const helpField = el("div", "field");
+    helpField.append(el("label", "", t("Translation help: {language}", { language: helpName })));
+    const helpBox = el("div", "english help-translation");
+    const helpForms = help.forms || {};
+    if (!help.found) {
+      helpBox.classList.add("empty");
+      helpBox.textContent = t("Not translated in {language}.", { language: helpName });
+    } else {
+      for (const form of entry.forms) {
+        if (form.extra && !helpForms[form.quantity]) continue;
+        const wrap = el("div", "form");
+        if (entry.kind === "plurals" || form.extra) {
+          wrap.append(el("div", "quantity", form.extra ? t("extra form: {form}", { form: form.quantity }) : form.quantity));
+        }
+        wrap.append(el("div", "", helpForms[form.quantity] || t("(empty)")));
+        helpBox.append(wrap);
+      }
+      if (!helpBox.childElementCount) {
+        helpBox.classList.add("empty");
+        helpBox.textContent = t("Not translated in {language}.", { language: helpName });
+      }
+    }
+    helpField.append(helpBox);
+    editor.append(helpField);
+  }
+
   const spanishField = el("div", "field");
   spanishField.append(el("label", "", entry.kind === "plurals" ? t("Spanish (plural forms)") : t("Spanish")));
   for (const form of entry.forms) {
@@ -1581,6 +1611,7 @@ async function openSettings() {
       target_language: cfg.target_language,
       source_language: cfg.source_language,
       localization: cfg.localization,
+      help_localization: cfg.help_localization || "",
       repo: cfg.repo,
       source: cfg.source,
       target: cfg.target,
@@ -1591,9 +1622,11 @@ async function openSettings() {
       font_size: cfg.font_size,
     };
     S.localizations = cfg.localizations || [];
+    S.helpLocalizations = cfg.help_localizations || [];
     fillSelect($("ui-language"), cfg.ui_languages, cfg.ui_language, cfg.ui_language);
     fillSelect($("target-language"), cfg.target_languages, cfg.target_language, cfg.ui_language);
     fillLocalizations($("localization"), S.localizations, cfg.localization, cfg.target_language);
+    fillHelpLocalizations($("help-localization"), S.helpLocalizations, cfg.help_localization || "", cfg.target_language, cfg.ui_language);
     $("cfg-repo").value = cfg.repo;
     $("cfg-source").value = cfg.source;
     $("cfg-target").value = cfg.target;
@@ -1866,6 +1899,7 @@ function collectChanges() {
   if ($("ui-language").value !== (base.ui_language ?? "")) cfgBody.ui_language = $("ui-language").value;
   if ($("target-language").value !== (base.target_language ?? "")) cfgBody.target_language = $("target-language").value;
   if ($("localization").value && $("localization").value !== (base.localization ?? "")) cfgBody.localization = $("localization").value;
+  if (($("help-localization").value || "") !== (base.help_localization ?? "")) cfgBody.help_localization = $("help-localization").value || "";
   const sourceLanguage = $("cfg-source-language").value.trim();
   if (sourceLanguage !== (base.source_language ?? "")) cfgBody.source_language = sourceLanguage;
   const fontRaw = $("cfg-font-size").value.trim();
@@ -2103,6 +2137,35 @@ function fillLocalizations(select, options, selected, language) {
   select.disabled = matching.length === 0;
 }
 
+function fillHelpLocalizations(select, options, selected, language, locale) {
+  select.textContent = "";
+  const off = document.createElement("option");
+  off.value = "";
+  off.textContent = t("Off");
+  select.appendChild(off);
+  const matching = (options || []).filter((option) => option.language === language);
+  for (const option of matching) {
+    const node = document.createElement("option");
+    node.value = option.code;
+    node.textContent = option.label || languageName(option.code, locale || "en");
+    select.appendChild(node);
+  }
+  select.value = matching.some((option) => option.code === selected) ? selected : "";
+  select.disabled = matching.length === 0;
+}
+
+function syncHelpLocalizationSelect() {
+  const language = $("target-language").value;
+  const select = $("help-localization");
+  fillHelpLocalizations(
+    select,
+    S.helpLocalizations || [],
+    select.value,
+    language,
+    $("ui-language").value,
+  );
+}
+
 function syncLocalizationSelect() {
   const language = $("target-language").value;
   const options = S.localizations || [];
@@ -2263,7 +2326,10 @@ function wire() {
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveAllSettings);
-  $("target-language").addEventListener("change", syncLocalizationSelect);
+  $("target-language").addEventListener("change", () => {
+    syncLocalizationSelect();
+    syncHelpLocalizationSelect();
+  });
   for (const button of document.querySelectorAll("[data-settings-tab]")) {
     button.addEventListener("click", () => showSettingsTab(button.dataset.settingsTab));
   }

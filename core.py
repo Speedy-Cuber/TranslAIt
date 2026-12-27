@@ -67,6 +67,71 @@ def _project_key(source_path: Path, target_path: Path) -> str:
     return hashlib.sha256(pair.encode("utf-8")).hexdigest()[:16]
 
 
+_ANDROID_LOCALE_FOLDER = re.compile(
+    r"^(?:[a-z]{2,3}(?:-r[A-Za-z]{2})?|b\+[a-z]{2,3}(?:\+[A-Za-z0-9]{3})?)$"
+)
+_JSON_LOCALE_FILE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})*$")
+
+
+def _canonical_locale(code: str) -> str:
+    """A locale code in one spelling: es-rCO and b+es+CO both become es-CO."""
+    raw = str(code or "").strip()
+    if raw.startswith("b+"):
+        raw = "-".join(part for part in raw[2:].split("+") if part)
+    parts = [part for part in raw.split("-") if part]
+    if not parts:
+        return ""
+    out = [parts[0].lower()]
+    for part in parts[1:]:
+        if len(part) == 3 and part[0] in ("r", "R") and part[1:].isalpha():
+            out.append(part[1:].upper())
+        elif len(part) == 2 and part.isalpha():
+            out.append(part.upper())
+        else:
+            out.append(part)
+    return "-".join(out)
+
+
+def _locale_translation_files(source_path: Path) -> list[tuple[str, Path]]:
+    """Translation files beside a source file: (canonical locale, path), sorted."""
+    source_path = Path(source_path)
+    found: dict[str, Path] = {}
+    if source_path.suffix.lower() == ".json":
+        if not source_path.parent.is_dir():
+            return []
+        for candidate in sorted(source_path.parent.glob("*.json")):
+            if candidate.resolve() == source_path.resolve():
+                continue
+            if not _JSON_LOCALE_FILE.fullmatch(candidate.stem):
+                continue
+            code = _canonical_locale(candidate.stem)
+            if re.fullmatch(r"[a-z]{2,3}(?:-[A-Z0-9]{2,4})*", code):
+                found.setdefault(code, candidate)
+    else:
+        values_dir = source_path.parent
+        if values_dir.name != "values" or not values_dir.parent.is_dir():
+            return []
+        for folder in sorted(values_dir.parent.iterdir()):
+            if not folder.is_dir() or not folder.name.startswith("values-"):
+                continue
+            raw = folder.name[len("values-"):]
+            if not _ANDROID_LOCALE_FOLDER.fullmatch(raw):
+                continue
+            candidate = folder / source_path.name
+            if not candidate.is_file():
+                continue
+            found.setdefault(_canonical_locale(raw), candidate)
+    return sorted(found.items())
+
+
+def _locale_rules_label(code: str) -> str:
+    """The language name a matching rules file gives a localization, if any."""
+    for path in sorted(configedit.RULES_DIR.glob("*.toml")):
+        if _canonical_locale(path.stem) == code:
+            return configedit.rules_language(path)
+    return ""
+
+
 def _atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
@@ -127,6 +192,11 @@ class Project:
 
         self.warnings: list[str] = []
         self.file_problems: list[str] = []
+        help_setting = str(project.get("help_localization", "") or "").strip()
+        self.help_code = _canonical_locale(help_setting) if help_setting else ""
+        self.help_path: Path | None = None
+        self.help_label = _locale_rules_label(self.help_code) if self.help_code else ""
+        self.help_entries: dict[str, Entry] = {}
         self.pf = self._load_pairfree()
         self.pf_english = self.pf.read(self.source_path) if self.pf else {}
 
@@ -580,6 +650,47 @@ class Project:
         entries = self.adapter.read_target(self.target_path)
         return {entry.name: entry for entry in entries}
 
+    def _load_help(self) -> None:
+        """Read the optional second localization shown under the source text."""
+        self.help_entries = {}
+        self.help_path = None
+        if not self.help_code:
+            return
+        self.help_label = _locale_rules_label(self.help_code)
+        for code, path in _locale_translation_files(self.source_path):
+            if code == self.help_code and path.resolve() != self.target_path.resolve():
+                self.help_path = path
+                break
+        if self.help_path is None or not self.help_path.is_file():
+            message = i18n.t("The translation help file for {code} was not found.", code=self.help_code)
+            if message not in self.warnings:
+                self.warnings.append(message)
+            return
+        try:
+            self.help_entries = {
+                entry.name: entry for entry in self.adapter.read_target(self.help_path)
+            }
+        except Exception as error:
+            message = i18n.t("The translation help file could not be read: {error}", error=error)
+            if message not in self.warnings:
+                self.warnings.append(message)
+
+    def help_localization_options(self) -> list[dict]:
+        """Other translation files beside the source, for the Translation help select."""
+        options = []
+        seen: set[str] = set()
+        current = self.target_path.resolve()
+        for code, path in _locale_translation_files(self.source_path):
+            if path.resolve() == current or code in seen:
+                continue
+            seen.add(code)
+            options.append({
+                "code": code,
+                "language": code.split("-", 1)[0],
+                "label": _locale_rules_label(code),
+            })
+        return options
+
     def _check_pairfree(self) -> list[str]:
         if not self.pf:
             return []
@@ -593,6 +704,7 @@ class Project:
         with self.lock:
             self.rules = Rules(self.rules_path)
             self.target = self._read_target()
+            self._load_help()
             self.file_problems = self._check_pairfree()
             if not initial and self.target_path.exists():
                 self.state["target_sha"] = _sha256(self.target_path)
@@ -663,6 +775,21 @@ class Project:
             )
         return out
 
+    def _help_payload(self, source: Entry) -> dict | None:
+        if not self.help_code:
+            return None
+        entry = self.help_entries.get(source.name)
+        forms = {}
+        if entry is not None:
+            for quantity, text in self._display_forms(entry).items():
+                forms["" if quantity is None else quantity] = text
+        return {
+            "code": self.help_code,
+            "label": self.help_label,
+            "found": entry is not None,
+            "forms": forms,
+        }
+
     def entry_payload(self, index: int | None = None) -> dict:
         if not self.queue:
             return {}
@@ -682,6 +809,7 @@ class Project:
             "section": source.section,
             "status": self._status(source.name),
             "forms": self._form_list(source, target),
+            "help": self._help_payload(source),
             "issues": issues,
             "file_problems": self._problems_for(source.name),
             "has_previous": index > 0,
@@ -1479,6 +1607,8 @@ class Project:
             "target_languages": sorted(languages),
             "localization": rules_stem,
             "localizations": localizations,
+            "help_localization": self.help_code,
+            "help_localizations": self.help_localization_options(),
             "rules_file": str(self.config.get("rules", {}).get("file", f"rules/{self.target_language}.toml")),
             "repo": str(project.get("repo", ".")),
             "source": str(project.get("source", "android/app/src/main/res/values/strings.xml")),
@@ -1672,6 +1802,10 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
     localization = changes.get("localization")
     if localization is not None:
         localization = str(localization).strip()
+    help_localization = changes.get("help_localization")
+    if help_localization is not None:
+        help_localization = str(help_localization).strip()
+        help_localization = _canonical_locale(help_localization) if help_localization else ""
     current_rules_raw = str(parsed.get("rules", {}).get("file", f"rules/{old_code}.toml"))
     current_rules_path = Path(current_rules_raw)
     if not current_rules_path.is_absolute():
@@ -1768,9 +1902,33 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
         except Exception as error:
             raise ApiError(i18n.t("The target file could not be read: {error}", error=error)) from error
 
+    stored_help_raw = str(project_section.get("help_localization", "") or "").strip()
+    stored_help = _canonical_locale(stored_help_raw) if stored_help_raw else ""
+    effective_help = help_localization if help_localization is not None else stored_help
+    if effective_help:
+        if effective_help.split("-", 1)[0] != new_code:
+            raise ApiError(
+                i18n.t(
+                    "The translation help localization must be for {language}.",
+                    language=new_code,
+                )
+            )
+        help_files = {
+            code: path
+            for code, path in _locale_translation_files(source_path)
+            if path.resolve() != target_path.resolve()
+        }
+        if effective_help not in help_files:
+            raise ApiError(
+                i18n.t(
+                    "There is no translation file for “{code}” beside the source file.",
+                    code=effective_help,
+                )
+            )
+
     recognized = {
         "ui_language", "target_language", "source_language", "localization", "repo", "source", "target",
-        "header", "include_vendor", "exclude_prefixes", "adapter", "font_size",
+        "header", "include_vendor", "exclude_prefixes", "adapter", "font_size", "help_localization",
     }
     if not (recognized & set(changes)):
         raise ApiError(i18n.t("Nothing to change in the configuration."))
@@ -1796,6 +1954,8 @@ def apply_project_config(config_path: Path | str, changes: dict, previous: "Proj
         text = configedit.set_toml_value(text, "project", "source", source_raw)
     if target_raw != stored_target:
         text = configedit.set_toml_value(text, "project", "target", target_raw)
+    if help_localization is not None and effective_help != stored_help:
+        text = configedit.set_toml_value(text, "project", "help_localization", effective_help)
     if source_language is not None and source_language != str(project_section.get("source_language", "en")):
         text = configedit.set_toml_value(text, "project", "source_language", source_language)
     if header is not None and header != str(project_section.get("header", "")):

@@ -361,6 +361,11 @@ kbd {
 }
 .english .quantity { color: var(--faint); font-size: 0.76em; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.15rem; }
 .english .form + .form { margin-top: 0.55rem; padding-top: 0.55rem; border-top: 1px dashed var(--border); }
+.help-translation {
+  border-left: 3px solid var(--blue);
+  background: color-mix(in srgb, var(--blue) 5%, var(--panel-2));
+}
+.help-translation.empty { color: var(--faint); font-style: italic; }
 
 .placeholders { display: flex; flex-wrap: wrap; gap: 0.28rem; margin-top: 0.35rem; }
 .chip { font-family: var(--mono); font-size: 0.74em; padding: 0.08rem 0.35rem; border: 1px solid var(--border); border-radius: 0.3rem; color: var(--muted); background: var(--panel); }

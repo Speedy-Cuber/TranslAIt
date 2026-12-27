@@ -1032,6 +1032,56 @@ class ConfigEditTest(unittest.TestCase):
             with self.assertRaises(ApiError):
                 apply_project_config(config_path, {"localization": "nope"}, switched)
 
+    def test_translation_help_localization_shows_another_file(self):
+        from core import apply_project_config
+
+        with tempfile.TemporaryDirectory() as folder:
+            config_path = _copy_project(Path(folder))
+            project = Project(config_path)
+            help_dir = project.repo / "android/app/src/main/res/values-es-rCO"
+            help_dir.mkdir(parents=True)
+            (help_dir / "strings.xml").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<resources>\n'
+                '    <string name="app_language">Idioma: %1$s</string>\n'
+                '</resources>\n',
+                encoding="utf-8",
+            )
+            project = Project(config_path)
+            options = project.config_options()
+            self.assertEqual("", options["help_localization"])
+            help_codes = [option["code"] for option in options["help_localizations"]]
+            self.assertIn("es-CO", help_codes)
+            self.assertNotIn("es", help_codes)
+
+            selected, archived = apply_project_config(config_path, {"help_localization": "es-CO"}, project)
+            self.assertFalse(archived)
+            self.assertEqual("es-CO", selected.config["project"]["help_localization"])
+            self.assertEqual("es-CO", selected.help_code)
+            self.assertEqual("es-CO", selected.config_options()["help_localization"])
+            self.assertIn("values-es-rCO", str(selected.help_path))
+
+            selected.goto(name="app_language")
+            payload = selected.entry_payload()
+            self.assertEqual(
+                {"code": "es-CO", "label": "", "found": True, "forms": {"": "Idioma: %1$s"}},
+                payload["help"],
+            )
+            selected.goto(name="app_language_title")
+            missing = selected.entry_payload()["help"]
+            self.assertFalse(missing["found"])
+            self.assertEqual({}, missing["forms"])
+
+            with self.assertRaises(ApiError):
+                apply_project_config(config_path, {"help_localization": "es-XX"}, selected)
+            with self.assertRaises(ApiError):
+                apply_project_config(config_path, {"help_localization": "fr"}, selected)
+
+            cleared, _ = apply_project_config(config_path, {"help_localization": ""}, selected)
+            self.assertEqual("", cleared.config["project"]["help_localization"])
+            self.assertEqual("", cleared.help_code)
+            self.assertIsNone(cleared.entry_payload()["help"])
+
     def test_apply_config_rejects_bad_values(self):
         from core import ApiError, apply_project_config
 
