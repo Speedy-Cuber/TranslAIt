@@ -134,6 +134,15 @@ class RuleTest(unittest.TestCase):
         fixes = [fix for issue in issues for fix in issue.get("fixes", [])]
         self.assertTrue(any(fix["replace"] == "configuraciones" for fix in fixes))
 
+    def test_glossary_exposes_plural_forms_and_uses_them_in_prompts(self):
+        rules = Rules(TOOL / "rules/es-CL.toml")
+        term = next(term for term in rules.public()["glossary"] if term["english"] == "settings")
+        self.assertIn("configuración", term["forms"])
+        self.assertIn("configuraciones", term["forms"])
+        self.assertIn("configuraciones", rules.prompt())
+        issues = rules.check("x", "string", {None: "Bluetooth settings"}, {None: "Configuraciones de Bluetooth"})
+        self.assertFalse([issue for issue in issues if issue["code"] == "glossary"])
+
     def test_formal_imperative_is_flagged(self):
         issues = self.rules.check("x", "string", {None: "Choose them"}, {None: "Escoja ellos"})
         self.assertTrue([issue for issue in issues if issue["code"] == "formal"])

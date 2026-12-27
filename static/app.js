@@ -1570,6 +1570,8 @@ function renderGlossary(terms) {
     row.append(el("div", "en", term.english));
     row.append(el("div", "arrow", "→"));
     row.append(el("div", "es", term.spanish));
+    const extraForms = (term.forms || []).filter((form) => form && form !== term.spanish);
+    if (extraForms.length) row.append(el("div", "forms", t("Also: {forms}", { forms: extraForms.join(", ") })));
     if (term.note) row.append(el("div", "note", term.note));
     row.title = t("Click to search for this term");
     row.addEventListener("click", () => {

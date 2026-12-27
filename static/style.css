@@ -315,6 +315,7 @@ kbd {
 .glossary-term .en { color: var(--muted); font-size: 0.88em; }
 .glossary-term .arrow { color: var(--faint); }
 .glossary-term .es { font-weight: 600; font-size: 0.92em; }
+.glossary-term .forms { grid-column: 1 / -1; color: var(--faint); font-size: 0.78em; line-height: 1.35; }
 .glossary-term .note { grid-column: 1 / -1; color: var(--faint); font-size: 0.78em; line-height: 1.35; }
 
 /* ------------------------------------------------------------------ editor */

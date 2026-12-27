@@ -1206,7 +1206,10 @@ class Project:
         return [
             term
             for term in terms
-            if needle in _fold(term["english"]) or needle in _fold(term["spanish"]) or needle in _fold(term.get("note", ""))
+            if needle in _fold(term["english"])
+            or needle in _fold(term["spanish"])
+            or any(needle in _fold(form) for form in term.get("forms", []))
+            or needle in _fold(term.get("note", ""))
         ]
 
     def upsert_glossary(self, payload: dict) -> dict:

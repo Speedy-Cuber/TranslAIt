@@ -152,7 +152,12 @@ class Rules:
             "register": self.register,
             "notes": self.notes,
             "glossary": [
-                {"english": term.get("english", ""), "spanish": term.get("spanish", ""), "note": term.get("note", "")}
+                {
+                    "english": term.get("english", ""),
+                    "spanish": term.get("spanish", ""),
+                    "forms": list(term.get("forms") or [term.get("spanish", "")]),
+                    "note": term.get("note", ""),
+                }
                 for term in self.glossary
             ],
             "avoid": [
@@ -180,8 +185,10 @@ class Rules:
         if self.glossary:
             lines.append("Glossary (use these words):")
             for term in self.glossary:
+                extra = [form for form in term.get("forms") or [] if form and form != term.get("spanish", "")]
+                also = f" (also: {', '.join(extra)})" if extra else ""
                 note = f" ({term['note']})" if term.get("note") else ""
-                lines.append(f"- {term.get('english', '')} -> {term.get('spanish', '')}{note}")
+                lines.append(f"- {term.get('english', '')} -> {term.get('spanish', '')}{also}{note}")
         avoid = self.data.get("avoid", [])
         if avoid:
             lines.append("Avoid:")
