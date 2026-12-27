@@ -658,18 +658,19 @@ async function askQuestion() {
   const history = S.turns.slice(-6);
   input.value = "";
   addMessage({ role: "you", tag: t("You"), title: t("You"), body: question });
-  S.turns.push({ role: "user", content: question });
   const pending = addMessage({ role: "ai", tag: t("Thinking"), title: t("Model"), body: t("Thinking…") });
   const send = $("ask-send");
   if (send) send.disabled = true;
   try {
     const data = await api("/api/ask", { name, question, texts: gatherTexts(), history });
     pending.remove();
+    if (!S.entry || S.entry.name !== name) return;
     addMessage({ role: "ai", tag: t("Model"), title: data.model || t("model"), body: data.answer, reasoning: data.reasoning || "" });
-    S.turns.push({ role: "assistant", content: data.answer });
+    S.turns.push({ role: "user", content: question }, { role: "assistant", content: data.answer });
     if (S.turns.length > 16) S.turns = S.turns.slice(-16);
   } catch (error) {
     pending.remove();
+    if (!S.entry || S.entry.name !== name) return;
     notify(t("{message} Check that the endpoint in Settings has a model loaded.", { message: error.message }), "error", { sticky: true, key: "ask-error" });
   } finally {
     if (send) send.disabled = false;
@@ -714,6 +715,7 @@ function startEntry(entry, force = false) {
   const changed = entry.name !== S.lastEntryName;
   if (changed) {
     S.lastEntryName = entry.name;
+    S.turns = [];
     S.lastSuggestion = null;
     S.lastIssueSignature = "";
     if (chatLog().querySelector(".msg")) {
