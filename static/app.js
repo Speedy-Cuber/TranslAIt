@@ -1600,6 +1600,7 @@ function reviewChangeNode(group, change) {
     const after = spanish.slice(0, start) + change.replace + spanish.slice(start + change.find.length);
     main.append(reviewSentenceLine(t("After this change"), reviewTextWithMark(after, start, change.replace.length, "review-new-mark")));
   }
+  if (change.detail) main.append(el("div", "review-detail", change.detail));
   if (change.reason) main.append(el("div", "review-reason", change.reason));
   row.append(main);
   return row;

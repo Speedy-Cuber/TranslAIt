@@ -972,6 +972,41 @@ class ReviewAllTest(unittest.TestCase):
         self.assertTrue(snapshot["warnings"])
         self.assertIn("placeholder", " ".join(snapshot["warnings"]).casefold())
 
+    def test_typo_detail_names_the_extra_missing_or_changed_letter(self):
+        detail = self.project._change_detail
+        self.assertEqual("Extra 'n' in 'Dentenlo'.", detail("Dentenlo", "Detenlo"))
+        self.assertEqual("Missing 'n' in 'Detenlo'.", detail("Detenlo", "Dentenlo"))
+        self.assertEqual("Extra 'c' in 'configuracción'.", detail("configuracción", "configuración"))
+        self.assertEqual(
+            "Missing accent: change 'o' to 'ó' in 'Configuracion'.",
+            detail("Configuracion", "Configuración"),
+        )
+        self.assertEqual(
+            "Extra 'n' in 'Dentenlo'.",
+            detail(
+                "Esta computador está reproduciendo sonido. Dentenlo antes de empezar la prueba.",
+                "Esta computador está reproduciendo sonido. Detenlo antes de empezar la prueba.",
+            ),
+        )
+        self.assertEqual("Remove the extra 'el'.", detail("el el", "el"))
+        self.assertEqual("Remove the extra space in 'no se'.", detail("no  se", "no se"))
+        self.assertEqual("", detail("no reproduce el sonido", "no emite el sonido"))
+
+    def test_review_results_include_the_typo_detail(self):
+        _, snapshot = self._run(self._answer([
+            {
+                "entry": self.ENTRY,
+                "form": "",
+                "kind": "spelling",
+                "find": "reproduce",
+                "replace": "reproduse",
+                "reason": "Spelling error; 'reproduce' is correct.",
+            }
+        ]))
+        change = snapshot["groups"][0]["changes"][0]
+        self.assertEqual("Change 'c' to 's' in 'reproduce'.", change["detail"])
+        self.assertEqual("Spelling error; 'reproduce' is correct.", change["reason"])
+
     def test_malformed_batch_answer_warns_and_continues(self):
         _, snapshot = self._run(lambda *args, **kwargs: "not json at all")
         self.assertEqual("done", snapshot["status"])

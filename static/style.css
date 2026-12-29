@@ -527,6 +527,7 @@ input:focus, select:focus, .modal textarea:focus { border-color: var(--accent); 
 .review-text mark { border-radius: 0.2rem; padding: 0.02rem 0.1rem; color: inherit; }
 .review-old-mark { background: color-mix(in srgb, var(--error) 22%, transparent); text-decoration: line-through; }
 .review-new-mark { background: color-mix(in srgb, var(--ok) 24%, transparent); }
+.review-detail { font-size: 0.86em; color: var(--text); font-weight: 600; line-height: 1.4; }
 .review-reason { font-size: 0.82em; color: var(--muted); line-height: 1.4; }
 
 /* ------------------------------------------------------------------ notifications */

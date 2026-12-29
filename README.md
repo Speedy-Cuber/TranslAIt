@@ -151,7 +151,8 @@ the file in source order. It also writes `state/migration-report.json`.
   spelling and grammar errors and for consistent wording, using the glossary and
   similar accepted entries as references. Each proposed change is a separate,
   selectable item with its own before/after preview and reason, so several
-  changes in the same sentence can be accepted one at a time or together.
+  changes in the same sentence can be accepted one at a time or together. Small
+  typo fixes also get a concrete note such as “Extra 'n' in 'Dentenlo'.”
   **Accept selected** writes the chosen changes in one go; each entry keeps an
   undo step. **Stop** ends a run early, and **Open entry** jumps to an item.
 - **Bottom right**: the English entry (with its context comment and placeholders)

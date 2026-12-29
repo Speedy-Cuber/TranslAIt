@@ -6,6 +6,7 @@ translator asks for a review.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 import tomllib
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -1600,6 +1602,10 @@ class Project:
             "- Use kind spelling or grammar for errors, consistency when a term or phrase disagrees with the "
             "glossary, the reference entries or another entry in the batch, wording for a clearer or more natural "
             "phrase, and punctuation for punctuation.\n"
+            "- Make reason specific about what is wrong and where. For a typo, name the extra, missing or wrong "
+            "letter and the word it is in (for example \"Extra 'n' in 'Dentenlo'\"). For an accent, say which "
+            "accent is missing or wrong. For grammar, name the word or agreement that is wrong. For consistency, "
+            "name the glossary term, reference entry or other entry that uses the same wording.\n"
             "- Check consistency of wording and terminology across the batch, the reference entries and the "
             "glossary. When two entries use different wording for the same English term or phrase, propose the "
             "smallest change that makes them consistent and mention the matching entry or glossary term in reason.\n"
@@ -1643,6 +1649,94 @@ class Project:
         lines.append("Return the JSON object now.")
         user = "\n".join(lines)
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    @staticmethod
+    def _change_detail(find: str, replace: str) -> str:
+        """A short, concrete description of a small character-level typo fix.
+
+        The model's reason can be vague ("spelling error") and a tiny letter
+        change such as an extra "n" is easy to miss in a diff.  For small edits
+        this names the affected letter and word; for larger rewrites it returns
+        an empty string and only the model's reason is shown.
+        """
+        word_pattern = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+        def word_at(text: str, start: int, end: int) -> str:
+            for match in word_pattern.finditer(text):
+                if start == end:
+                    if match.start() <= start <= match.end():
+                        return match.group(0)
+                elif match.start() < end and match.end() > start:
+                    return match.group(0)
+            return ""
+
+        def marks(value: str) -> int:
+            return sum(1 for ch in unicodedata.normalize("NFKD", value) if unicodedata.combining(ch))
+
+        def base(value: str) -> str:
+            return "".join(
+                ch for ch in unicodedata.normalize("NFKD", value) if not unicodedata.combining(ch)
+            )
+
+        matcher = difflib.SequenceMatcher(None, find, replace, autojunk=False)
+        operations = [op for op in matcher.get_opcodes() if op[0] != "equal"]
+        if not operations or len(operations) > 2:
+            return ""
+        changed = sum(max(i2 - i1, j2 - j1) for _, i1, i2, j1, j2 in operations)
+        if changed > 4:
+            return ""
+        parts: list[str] = []
+        for tag, i1, i2, j1, j2 in operations:
+            old = find[i1:i2]
+            new = replace[j1:j2]
+            word = word_at(find, i1, i2) or word_at(replace, j1, j2)
+            if tag == "delete":
+                if old.isspace():
+                    context = replace.strip() or find.strip()
+                    if not context:
+                        return ""
+                    parts.append(f"Remove the extra {'space' if len(old) == 1 else 'spaces'} in '{context}'.")
+                    continue
+                shown = old.strip()
+                if not shown or not word:
+                    return ""
+                if shown == word:
+                    parts.append(f"Remove the extra '{word}'.")
+                else:
+                    parts.append(f"Extra '{shown}' in '{word}'.")
+            elif tag == "insert":
+                if new.isspace():
+                    context = find.strip()
+                    if not context:
+                        return ""
+                    parts.append(f"Add the missing {'space' if len(new) == 1 else 'spaces'} in '{context}'.")
+                    continue
+                shown = new.strip()
+                if not shown or not word:
+                    return ""
+                if shown == word:
+                    parts.append(f"Add the missing '{word}'.")
+                else:
+                    parts.append(f"Missing '{shown}' in '{word}'.")
+            else:
+                if not old or not new or not word:
+                    return ""
+                if base(old) == base(new) and old != new:
+                    old_marks, new_marks = marks(old), marks(new)
+                    if new_marks > old_marks:
+                        prefix = "Missing accent"
+                    elif old_marks > new_marks:
+                        prefix = "Extra accent"
+                    else:
+                        prefix = "Wrong accent"
+                    parts.append(f"{prefix}: change '{old}' to '{new}' in '{word}'.")
+                elif old.casefold() == new.casefold() and old != new:
+                    parts.append(f"Change '{old}' to '{new}' in '{word}'.")
+                elif len(old) == 1 and len(new) == 1:
+                    parts.append(f"Change '{old}' to '{new}' in '{word}'.")
+                else:
+                    parts.append(f"Replace '{old}' with '{new}' in '{word}'.")
+        return " ".join(parts)
 
     @staticmethod
     def _clean_review_changes(raw_changes: list[dict], batch_meta: dict[str, dict], batch_index: int) -> tuple[list[dict], list[str]]:
@@ -1701,6 +1795,7 @@ class Project:
                 "form": form,
                 "find": find,
                 "replace": replace,
+                "detail": Project._change_detail(find, replace),
                 "reason": reason,
             })
         return out, warnings
