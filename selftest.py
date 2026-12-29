@@ -158,6 +158,7 @@ class RuleTest(unittest.TestCase):
             "upload": "subir",
             "app": "app",
             "Wi-Fi": "wifi",
+            "connect": "vincular",
         }
         for english, spanish in expected.items():
             self.assertIn(english, terms)
@@ -172,6 +173,13 @@ class RuleTest(unittest.TestCase):
         ) for issue in issues))
         issues = rules.check("x", "string", {None: "Export file"}, {None: "Exportar fichero"})
         self.assertTrue(any(issue["code"] == "avoid" for issue in issues))
+        connect = terms["connect"]
+        self.assertIn("vincula", connect["forms"])
+        self.assertIn("vinculación", connect["forms"])
+        issues = rules.check("x", "string", {None: "Connect your earbuds"}, {None: "Vincular tus audífonos"})
+        self.assertFalse([issue for issue in issues if issue["code"] == "glossary"])
+        issues = rules.check("x", "string", {None: "Connect your earbuds"}, {None: "Conectar tus audífonos"})
+        self.assertTrue([issue for issue in issues if issue["code"] == "glossary"])
 
     def test_formal_imperative_is_flagged(self):
         issues = self.rules.check("x", "string", {None: "Choose them"}, {None: "Escoja ellos"})
