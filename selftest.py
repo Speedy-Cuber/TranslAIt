@@ -947,6 +947,46 @@ class ReviewAllTest(unittest.TestCase):
         self.assertEqual([], result["applied"])
         self.assertEqual(1, len(result["rejected"]))
 
+    def test_changes_can_be_hidden_and_unhidden(self):
+        changes = self._two_changes()
+        first = next(change for change in changes if change["kind"] == "wording")
+        second = next(change for change in changes if change["kind"] == "consistency")
+        snapshot = self.project.set_review_change_hidden(first["id"], True)
+        self.assertEqual(1, snapshot["hidden_count"])
+        by_id = {
+            change["id"]: change
+            for group in snapshot["groups"]
+            for change in group["changes"]
+        }
+        self.assertTrue(by_id[first["id"]]["hidden"])
+        self.assertFalse(by_id[second["id"]]["hidden"])
+        # A hidden change is refused if a client tries to apply it anyway.
+        result = self.project.apply_review_changes([first])
+        self.assertEqual([], result["applied"])
+        self.assertEqual(1, len(result["rejected"]))
+        self.assertIn("hidden", result["rejected"][0]["error"].casefold())
+        # The visible change still applies and the hidden one stays hidden.
+        result = self.project.apply_review_changes([second])
+        self.assertEqual([], result["rejected"])
+        self.assertEqual(1, len(result["applied"]))
+        snapshot = self.project.review_all_status()
+        self.assertEqual(1, snapshot["change_count"])
+        self.assertEqual(1, snapshot["hidden_count"])
+        self.project.undo()
+        snapshot = self.project.review_all_status()
+        self.assertEqual(1, snapshot["change_count"])
+        self.assertEqual(1, snapshot["hidden_count"])
+
+    def test_unhiding_restores_a_change_and_unknown_ids_fail(self):
+        changes = self._two_changes()
+        change = changes[0]
+        self.project.set_review_change_hidden(change["id"], True)
+        snapshot = self.project.set_review_change_hidden(change["id"], False)
+        self.assertEqual(0, snapshot["hidden_count"])
+        self.assertFalse(snapshot["groups"][0]["changes"][0]["hidden"])
+        with self.assertRaises(ApiError):
+            self.project.set_review_change_hidden("missing-id", True)
+
     def test_unsafe_changes_are_filtered_before_review_results(self):
         _, snapshot = self._run(self._answer([
             {

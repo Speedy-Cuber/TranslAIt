@@ -28,6 +28,7 @@ const S = {
   reviewAllRejected: {},
   reviewAllListKey: "",
   reviewAllBusy: false,
+  reviewAllShowHidden: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1504,20 +1505,28 @@ function allReviewChanges(snapshot = S.reviewAll) {
   return out;
 }
 
+function activeReviewChanges(snapshot = S.reviewAll) {
+  return allReviewChanges(snapshot).filter((change) => !change.hidden);
+}
+
 function selectedReviewChanges() {
-  return allReviewChanges().filter((change) => !S.reviewAllUnselected.has(String(change.id)));
+  return activeReviewChanges().filter((change) => !S.reviewAllUnselected.has(String(change.id)));
 }
 
 function updateReviewAllButtons() {
   const status = S.reviewAll && S.reviewAll.status;
   const running = status === "running";
-  const changes = allReviewChanges();
+  const changes = activeReviewChanges();
+  const hiddenCount = (S.reviewAll && S.reviewAll.hidden_count) || 0;
   const selected = changes.filter((change) => !S.reviewAllUnselected.has(String(change.id)));
   const cancel = $("review-all-cancel");
   const start = $("review-all-start");
   const apply = $("review-all-apply");
   const selectAllWrap = $("review-all-select-all-wrap");
   const selectAll = $("review-all-select-all");
+  const showHiddenWrap = $("review-all-show-hidden-wrap");
+  const showHidden = $("review-all-show-hidden");
+  const showHiddenLabel = $("review-all-show-hidden-label");
   if (!cancel || !start || !apply || !selectAllWrap || !selectAll) return;
   cancel.hidden = !running;
   cancel.disabled = S.reviewAllBusy;
@@ -1531,6 +1540,12 @@ function updateReviewAllButtons() {
   selectAll.disabled = S.reviewAllBusy;
   selectAll.checked = changes.length > 0 && selected.length === changes.length;
   selectAll.indeterminate = selected.length > 0 && selected.length < changes.length;
+  if (showHiddenWrap && showHidden && showHiddenLabel) {
+    showHiddenWrap.hidden = hiddenCount <= 0;
+    showHidden.checked = S.reviewAllShowHidden;
+    showHidden.disabled = S.reviewAllBusy;
+    showHiddenLabel.textContent = t("Show hidden ({count})", { count: hiddenCount });
+  }
 }
 
 function reviewTextWithMark(text, start, length, className) {
@@ -1554,15 +1569,17 @@ function reviewSentenceLine(label, node) {
 
 function reviewChangeNode(group, change) {
   const id = String(change.id);
+  const hidden = Boolean(change.hidden);
   const row = el("div", "review-change");
+  if (hidden) row.classList.add("hidden-change");
   const error = S.reviewAllRejected[id];
-  if (error) row.classList.add("rejected");
+  if (error && !hidden) row.classList.add("rejected");
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.dataset.changeId = id;
-  checkbox.checked = !S.reviewAllUnselected.has(id);
-  checkbox.disabled = S.reviewAllBusy;
-  checkbox.setAttribute("aria-label", t("Accept this change"));
+  checkbox.checked = !hidden && !S.reviewAllUnselected.has(id);
+  checkbox.disabled = S.reviewAllBusy || hidden;
+  checkbox.setAttribute("aria-label", hidden ? t("Hidden change") : t("Accept this change"));
   checkbox.addEventListener("change", () => {
     if (checkbox.checked) S.reviewAllUnselected.delete(id);
     else S.reviewAllUnselected.add(id);
@@ -1574,7 +1591,13 @@ function reviewChangeNode(group, change) {
   const head = el("div", "review-change-head");
   head.append(el("span", `review-kind ${change.kind || "other"}`, reviewKindLabel(change.kind)));
   if (change.form) head.append(el("span", "review-form", t("Form: {form}", { form: change.form })));
-  if (error) head.append(el("span", "review-error", error));
+  if (hidden) head.append(el("span", "review-kind hidden-tag", t("Hidden")));
+  if (error && !hidden) head.append(el("span", "review-error", error));
+  const hide = el("button", "btn ghost small review-hide-btn", hidden ? t("Unhide") : t("Hide"));
+  hide.type = "button";
+  hide.disabled = S.reviewAllBusy;
+  hide.addEventListener("click", () => setReviewChangeHidden(id, !hidden));
+  head.append(hide);
   main.append(head);
 
   const english = ((group.english || {})[change.form] || "").trim();
@@ -1636,23 +1659,33 @@ function renderReviewList(snapshot) {
   const body = document.querySelector(".review-body");
   const scroll = body ? body.scrollTop : 0;
   const rejected = S.reviewAllRejected;
+  const showHidden = S.reviewAllShowHidden;
   const key = JSON.stringify({
     status: snapshot.status,
     groups: snapshot.groups || [],
     rejected,
+    showHidden,
   });
   if (key === S.reviewAllListKey) return;
   S.reviewAllListKey = key;
   list.textContent = "";
   const groups = snapshot.groups || [];
+  const hiddenCount = (snapshot.groups || []).reduce(
+    (total, group) => total + (group.changes || []).filter((change) => change.hidden).length,
+    0,
+  );
   if (!groups.length) {
     let message = t("Waiting for results…");
     if (snapshot.status === "done") message = t("The review found no changes.");
     else if (snapshot.status === "error") message = t("The review stopped before finishing. Press Review again to try again.");
     else if (snapshot.status === "cancelled") message = t("The review was stopped. Press Review again to check the remaining entries.");
     list.append(el("div", "review-empty", message));
+  } else if (!showHidden && hiddenCount === (snapshot.change_count || 0)) {
+    list.append(el("div", "review-empty", t("All suggested changes are hidden. Check “Show hidden” to see them again.")));
   } else {
     for (const group of groups) {
+      const changes = (group.changes || []).filter((change) => showHidden || !change.hidden);
+      if (!changes.length) continue;
       const node = el("div", "review-group");
       const head = el("div", "review-group-head");
       head.append(el("span", "entry-name", group.name));
@@ -1666,7 +1699,7 @@ function renderReviewList(snapshot) {
       head.append(open);
       node.append(head);
       if (group.context) node.append(el("div", "review-context", group.context));
-      for (const change of group.changes || []) node.append(reviewChangeNode(group, change));
+      for (const change of changes) node.append(reviewChangeNode(group, change));
       list.append(node);
     }
   }
@@ -1775,6 +1808,7 @@ async function startReviewAll() {
   S.reviewAllBusy = true;
   S.reviewAllUnselected = new Set();
   S.reviewAllRejected = {};
+  S.reviewAllShowHidden = false;
   S.reviewAllListKey = "";
   updateReviewAllButtons();
   statusNode.className = "review-status";
@@ -1802,6 +1836,31 @@ async function cancelReviewAll() {
   } catch (error) {
     toast(error.message, true);
   }
+}
+
+async function setReviewChangeHidden(id, hidden) {
+  if (S.reviewAllBusy) return;
+  S.reviewAllBusy = true;
+  updateReviewAllButtons();
+  for (const button of document.querySelectorAll("#review-all-list button")) button.disabled = true;
+  try {
+    const snapshot = await api("/api/review-all/hide", { id, hidden });
+    if (hidden && S.reviewAllUnselected.has(String(id))) S.reviewAllUnselected.delete(String(id));
+    S.reviewAllListKey = "";
+    renderReviewAll(snapshot);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    S.reviewAllBusy = false;
+    for (const button of document.querySelectorAll("#review-all-list button")) button.disabled = false;
+    updateReviewAllButtons();
+  }
+}
+
+function toggleShowHiddenReviewChanges() {
+  S.reviewAllShowHidden = $("review-all-show-hidden").checked;
+  S.reviewAllListKey = "";
+  if (S.reviewAll) renderReviewAll(S.reviewAll);
 }
 
 async function applySelectedReviewChanges() {
@@ -1862,9 +1921,11 @@ function toggleAllReviewChanges() {
   const checked = $("review-all-select-all").checked;
   S.reviewAllUnselected = new Set();
   if (!checked) {
-    for (const change of allReviewChanges()) S.reviewAllUnselected.add(String(change.id));
+    for (const change of activeReviewChanges()) S.reviewAllUnselected.add(String(change.id));
   }
-  for (const box of document.querySelectorAll("#review-all-list input[data-change-id]")) box.checked = checked;
+  for (const box of document.querySelectorAll("#review-all-list input[data-change-id]")) {
+    if (!box.disabled) box.checked = checked;
+  }
   updateReviewAllButtons();
 }
 
@@ -2736,6 +2797,7 @@ function wire() {
   $("review-all-cancel").addEventListener("click", cancelReviewAll);
   $("review-all-apply").addEventListener("click", applySelectedReviewChanges);
   $("review-all-select-all").addEventListener("change", toggleAllReviewChanges);
+  $("review-all-show-hidden").addEventListener("change", toggleShowHiddenReviewChanges);
   $("review-all-modal").addEventListener("click", (event) => {
     if (event.target === $("review-all-modal")) closeReviewAll();
   });

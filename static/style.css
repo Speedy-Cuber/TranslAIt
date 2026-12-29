@@ -508,6 +508,9 @@ input:focus, select:focus, .modal textarea:focus { border-color: var(--accent); 
 .review-change + .review-change { border-top: 1px dashed var(--border); }
 .review-change > input[type="checkbox"] { margin-top: 0.25em; flex: 0 0 auto; }
 .review-change.rejected { background: color-mix(in srgb, var(--error) 6%, transparent); }
+.review-change.hidden-change { opacity: 0.6; }
+.review-hide-btn { margin-left: auto; }
+.review-kind.hidden-tag { color: var(--muted); }
 .review-change-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.35rem; }
 .review-change-head { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 .review-kind { font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.12rem 0.4rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }

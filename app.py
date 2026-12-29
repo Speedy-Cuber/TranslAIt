@@ -277,6 +277,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.project.cancel_review_all())
             elif path == "/api/review-all/apply":
                 self._json(self.project.apply_review_changes(body.get("changes") or []))
+            elif path == "/api/review-all/hide":
+                self._json(
+                    self.project.set_review_change_hidden(
+                        str(body.get("id", "")),
+                        bool(body.get("hidden", True)),
+                    )
+                )
             elif path == "/api/translate":
                 self._json(self.project.translate_entry(str(body.get("name", ""))))
             elif path == "/api/ask":

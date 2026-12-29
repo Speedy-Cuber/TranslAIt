@@ -155,6 +155,8 @@ the file in source order. It also writes `state/migration-report.json`.
   typo fixes also get a concrete note such as “Extra 'n' in 'Dentenlo'.”
   **Accept selected** writes the chosen changes in one go; each entry keeps an
   undo step. **Stop** ends a run early, and **Open entry** jumps to an item.
+  Press **Hide** on a change you want to set aside; hidden changes are skipped
+  when selecting or applying and can be brought back with **Show hidden**.
 - **Bottom right**: the English entry (with its context comment and placeholders)
   and the translation editor. **Review with AI** sits under the editor with the save
   buttons. Errors block saving; warnings and notes do not.

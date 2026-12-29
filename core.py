@@ -1877,11 +1877,14 @@ class Project:
                 "error": "",
                 "warnings": [],
                 "change_count": 0,
+                "hidden_count": 0,
                 "groups": [],
             }
         meta = job.get("entry_meta") or {}
         changes = job.get("changes") or []
+        hidden_ids = job.get("hidden") or set()
         groups: dict[str, dict] = {}
+        hidden_count = 0
         for change in changes:
             name = str(change.get("name", ""))
             if name not in groups:
@@ -1897,7 +1900,11 @@ class Project:
                     "spanish": self._forms_to_json(self._display_forms(target)) if target else dict(info.get("spanish") or {}),
                     "changes": [],
                 }
-            groups[name]["changes"].append(dict(change))
+            item = dict(change)
+            item["hidden"] = str(item.get("id", "")) in hidden_ids
+            if item["hidden"]:
+                hidden_count += 1
+            groups[name]["changes"].append(item)
         ordered = sorted(groups.values(), key=lambda group: (meta.get(group["name"]) or {}).get("index", 0))
         return {
             "ok": True,
@@ -1912,6 +1919,7 @@ class Project:
             "error": job.get("error", ""),
             "warnings": list(job.get("warnings") or []),
             "change_count": len(changes),
+            "hidden_count": hidden_count,
             "groups": ordered,
         }
 
@@ -1982,6 +1990,7 @@ class Project:
                 "batches": len(batches),
                 "entry_meta": {meta["name"]: meta for meta in metas},
                 "changes": [],
+                "hidden": set(),
                 "warnings": [],
                 "error": "",
                 "cancel": False,
@@ -2015,6 +2024,23 @@ class Project:
                 job["finished"] = _now()
             return self._review_all_snapshot(job)
 
+    def set_review_change_hidden(self, change_id: str, hidden: bool) -> dict:
+        with self.lock:
+            job = self.review_all_job
+            if not isinstance(job, dict):
+                raise ApiError(i18n.t("There is no review to change."))
+            target_id = str(change_id or "").strip()
+            if not target_id or not any(
+                str(change.get("id")) == target_id for change in (job.get("changes") or [])
+            ):
+                raise ApiError(i18n.t("That change is no longer in the review."))
+            hidden_ids = job.setdefault("hidden", set())
+            if hidden:
+                hidden_ids.add(target_id)
+            else:
+                hidden_ids.discard(target_id)
+            return self._review_all_snapshot(job)
+
     def apply_review_changes(self, changes: list) -> dict:
         with self.lock:
             if not isinstance(changes, list) or not changes:
@@ -2027,10 +2053,15 @@ class Project:
             working: dict[str, dict] = {}
             order: list[str] = []
             before_by_name: dict[str, dict] = {}
+            current_job = self.review_all_job
+            hidden_ids = current_job.get("hidden") if isinstance(current_job, dict) else None
             for position, item in enumerate(changes):
                 change_id = str(item.get("id") if isinstance(item, dict) and item.get("id") not in (None, "") else position)
                 if not isinstance(item, dict):
                     rejected.append({"id": change_id, "index": position, "error": i18n.t("That change is not valid.")})
+                    continue
+                if isinstance(hidden_ids, set) and change_id in hidden_ids:
+                    rejected.append({"id": change_id, "index": position, "error": i18n.t("That change is hidden.")})
                     continue
                 name = str(item.get("name") or item.get("entry") or "").strip()
                 source = self.source_by_name.get(name)
@@ -2116,6 +2147,9 @@ class Project:
                     applied_ids = {str(item["id"]) for item in applied if item.get("id") not in (None, "")}
                     if applied_ids and isinstance(job.get("changes"), list):
                         job["changes"] = [change for change in job["changes"] if str(change.get("id")) not in applied_ids]
+                        hidden_ids = job.get("hidden")
+                        if isinstance(hidden_ids, set):
+                            hidden_ids.difference_update(applied_ids)
             result = self._payload_after()
             result.update({"ok": True, "applied": applied, "rejected": rejected})
             return result
